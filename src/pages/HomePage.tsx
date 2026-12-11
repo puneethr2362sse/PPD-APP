@@ -130,7 +130,7 @@ export const HomePage: React.FC = () => {
             </p>
 
             {/* Quick Metrics Bar */}
-            <div className="grid grid-cols-3 gap-3 sm:gap-6 pt-2 max-w-lg">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-4 pt-2 max-w-2xl">
               <div className="p-3 rounded-2xl bg-slate-950/60 border border-slate-800">
                 <div className="text-xs text-slate-400 font-mono">Your Scans</div>
                 <div className="text-xl sm:text-2xl font-mono font-bold text-white mt-0.5">
@@ -149,6 +149,13 @@ export const HomePage: React.FC = () => {
                 <div className="text-xs text-rose-400 font-mono">Fakes Flagged</div>
                 <div className="text-xl sm:text-2xl font-mono font-bold text-rose-300 mt-0.5">
                   {stats.fakeCount}
+                </div>
+              </div>
+
+              <div className="p-3 rounded-2xl bg-slate-950/60 border border-amber-500/20">
+                <div className="text-xs text-amber-400 font-mono">Unverified / Other</div>
+                <div className="text-xl sm:text-2xl font-mono font-bold text-amber-300 mt-0.5">
+                  {Math.max(0, stats.totalScans - stats.realCount - stats.fakeCount)}
                 </div>
               </div>
             </div>
