@@ -4,6 +4,9 @@ import { realtimeVerifier } from './realtimeVerifier.js';
 import { geminiClient } from './geminiClient.js';
 import {
   evaluateImageTemporalContext,
+  isDecorativeOrUiChrome,
+  isIncompleteFragment,
+  isStandaloneDateOrTime,
   prepareImageClaimsForVerification,
   runWithImageClaimContext,
   type ImageClaimContext,
@@ -213,6 +216,7 @@ function inspectImageBuffer(buffer: Buffer, mimeType: string) {
 
 function normalizeAIGenerationAssessment(aiGen: any): AIGenerationAssessmentResult {
   const raw = String(aiGen?.assessment || aiGen?.visualCategory || aiGen?.status || '').toUpperCase().trim();
+  if (raw === 'UNAVAILABLE') return 'UNAVAILABLE';
   if (raw === 'UNLIKELY_AI' || raw === 'LIKELY_REAL' || raw === 'LIKELY_GENUINE_PHOTOGRAPH' || raw === 'HUMAN_PHOTOGRAPH') {
     return 'LIKELY_GENUINE_PHOTOGRAPH';
   }
@@ -224,6 +228,7 @@ function normalizeAIGenerationAssessment(aiGen: any): AIGenerationAssessmentResu
 
 function normalizeManipulationAssessment(manip: any): ManipulationAssessmentResult {
   const raw = String(manip?.assessment || manip?.manipulationCategory || manip?.status || '').toUpperCase();
+  if (raw === 'UNAVAILABLE') return 'UNAVAILABLE';
   // Never claim CONFIRMED_MANIPULATION based solely on uncertain visual observations
   if (raw.includes('CONFIRMED_MANIPULATION')) return 'POSSIBLE_MANIPULATION';
   if (raw.includes('POTENTIALLY_MISLEADING')) return 'POTENTIALLY_MISLEADING';
@@ -237,15 +242,22 @@ function extractFallbackClaimsFromOcrText(ocrText: string): ExtractedClaimItem[]
   const cleaned = (ocrText || '').trim();
   if (cleaned.length < 15) return [];
   const lines = cleaned
-    .split(/\n+|(?<=[.!?।])\s+/)
+    .split(/\n+|(?<=[.!?।])\s+|\s*\|\s*/)
     .map((s) => s.trim())
-    .filter((s) => s.length >= 15 && /\p{L}{2,}/u.test(s));
+    .filter(
+      (s) =>
+        s.length >= 15 &&
+        /\p{L}{2,}/u.test(s) &&
+        !isDecorativeOrUiChrome(s) &&
+        !isStandaloneDateOrTime(s) &&
+        !isIncompleteFragment(s)
+    );
   const unique: string[] = [];
   for (const line of lines) {
     if (!unique.some((u) => u.toLowerCase() === line.toLowerCase())) {
       unique.push(line);
     }
-    if (unique.length >= 3) break;
+    if (unique.length >= 4) break;
   }
   return unique.map((text) => ({
     text,
@@ -562,13 +574,15 @@ CRITICAL RULES:
 
         if (!visionResult) {
           if (aiAnalysisStatus === 'QUOTA_EXHAUSTED') {
-            aiNotice = 'Gemini Vision AI daily free-tier quota is currently exhausted. Container metadata was audited, while visual AI and OCR analysis are unavailable.';
+            aiNotice = 'Gemini Vision AI daily free-tier quota is currently exhausted. Completed: File Container & Metadata Audit. Unavailable: Visual AI Inspection and Gemini OCR (no independent offline OCR engine is configured).';
           } else if (aiAnalysisStatus === 'INVALID_API_KEY') {
-            aiNotice = 'Gemini API key is invalid or unauthorized. Container metadata was audited.';
+            aiNotice = 'Gemini API key is invalid or unauthorized. Completed: File Container & Metadata Audit. Unavailable: Visual AI Inspection and Gemini OCR.';
           } else if (aiAnalysisStatus === 'RATE_LIMIT_TRANSIENT') {
-            aiNotice = 'Gemini Vision temporary rate limit reached. Please retry shortly.';
+            aiNotice = 'Gemini Vision temporary rate limit reached. Completed: File Container & Metadata Audit. Unavailable: Visual AI Inspection and Gemini OCR.';
+          } else if (aiAnalysisStatus === 'TIMEOUT') {
+            aiNotice = (geminiRes.errorMessage || 'Gemini Vision request timed out.') + ' Completed: File Container & Metadata Audit. Unavailable: Visual AI Inspection and Gemini OCR.';
           } else {
-            aiNotice = geminiRes.errorMessage || 'Vision AI analysis was temporarily unavailable. Container metadata was audited.';
+            aiNotice = (geminiRes.errorMessage || 'Vision AI analysis was temporarily unavailable.') + ' Completed: File Container & Metadata Audit. Unavailable: Visual AI Inspection and Gemini OCR.';
           }
         }
       }
@@ -848,11 +862,11 @@ CRITICAL RULES:
         }
       }
 
-      // Deduplicate aggregated sources by URL
+      // Deduplicate aggregated sources by normalized URL
       const dedupByUrl = (arr: VerifiedSource[]) => {
         const seen = new Set<string>();
         return arr.filter((s) => {
-          const k = s.url || s.name;
+          const k = s.url ? s.url.trim().replace(/\/+$/, '').toLowerCase() : (s.name || '').trim().toLowerCase();
           if (seen.has(k)) return false;
           seen.add(k);
           return true;
@@ -930,11 +944,16 @@ CRITICAL RULES:
           verdict = 'FALSE';
           verdictLabel = 'FALSE / CONTRADICTED';
           detailedStatus = 'FALSE_CONTRADICTED';
+        } else if (hasFalse && !hasTrue) {
+          // Ensure a contradicted claim combined with an unverified claim never appears partly verified
+          verdict = 'FALSE';
+          verdictLabel = 'FALSE / CONTRADICTED';
+          detailedStatus = 'FALSE_CONTRADICTED';
         } else if (hasMisleading) {
           verdict = 'MISLEADING';
           verdictLabel = 'MISLEADING / OUT OF CONTEXT';
           detailedStatus = 'MISLEADING_WRONG_CONTEXT';
-        } else if (hasTrue || hasFalse) {
+        } else if (hasTrue) {
           verdict = 'PARTLY_TRUE';
           verdictLabel = 'PARTLY TRUE';
           detailedStatus = 'PARTLY_TRUE';
@@ -950,7 +969,13 @@ CRITICAL RULES:
         } else if (allUnderlyingFalse) {
           overallUnderlyingVerdict = 'FALSE';
           overallUnderlyingVerdictLabel = 'FALSE / CONTRADICTED';
-        } else if (hasUnderlyingTrue || hasUnderlyingFalse) {
+        } else if (hasUnderlyingTrue && hasUnderlyingFalse) {
+          overallUnderlyingVerdict = 'PARTLY_TRUE';
+          overallUnderlyingVerdictLabel = 'PARTLY TRUE';
+        } else if (hasUnderlyingFalse && !hasUnderlyingTrue) {
+          overallUnderlyingVerdict = 'FALSE';
+          overallUnderlyingVerdictLabel = 'FALSE / CONTRADICTED';
+        } else if (hasUnderlyingTrue) {
           overallUnderlyingVerdict = 'PARTLY_TRUE';
           overallUnderlyingVerdictLabel = 'PARTLY TRUE';
         } else {
@@ -1141,30 +1166,52 @@ CRITICAL RULES:
         ? `FACT: ${overallUnderlyingVerdictLabel || overallUnderlyingVerdict} • CONTEXT: ${overallImageContextLabel || 'MISLEADING / OUT OF CONTEXT'} • ${imageAuthenticityLabel}`
         : `${verdictLabel} • ${imageAuthenticityLabel}`;
 
-    // 8. Honest Forensic Signals (No arbitrary fabricated scores)
+    // 8. Honest Forensic Signals (Never mark unverified/inconclusive/not-configured checks as passed)
+    const aiGenSignalStatus: ForensicSignal['status'] = !visualAvailable || aiGenAssessment === 'UNAVAILABLE'
+      ? 'unavailable'
+      : aiGenAssessment === 'LIKELY_AI_GENERATED' ||
+          aiGenAssessment === 'POSSIBLE_AI_GENERATED' ||
+          imageModules.aiGeneration.status === 'POSSIBLE_AI' ||
+          aiGenAssessment === 'INCONCLUSIVE' ||
+          imageModules.aiGeneration.status === 'INCONCLUSIVE'
+        ? 'warning'
+        : 'passed';
+
+    const manipSignalStatus: ForensicSignal['status'] = !visualAvailable || manipAssessment === 'UNAVAILABLE'
+      ? 'unavailable'
+      : imageModules.manipulation.status === 'INCONCLUSIVE' ||
+          manipAssessment === 'INCONCLUSIVE' ||
+          imageModules.manipulation.status === 'POSSIBLE_EDIT' ||
+          manipAssessment === 'POSSIBLE_MANIPULATION' ||
+          manipAssessment === 'POTENTIALLY_MISLEADING'
+        ? 'warning'
+        : 'passed';
+
+    const provenanceSignalStatus: ForensicSignal['status'] =
+      !provenance.metadataFound || (provenance.c2paFound && !provenance.c2paValidated) || (provenance.softwareTags.length > 0 && !provenance.exifFound)
+        ? 'warning'
+        : 'passed';
+
     const signals: ForensicSignal[] = [
       {
         name: 'Visual AI Generation Check',
-        status: !visualAvailable
-          ? 'unavailable'
-          : imageModules.aiGeneration.status === 'POSSIBLE_AI'
-            ? 'warning'
-            : 'passed',
-        detail: imageModules.aiGeneration.observations,
+        status: aiGenSignalStatus,
+        detail: `${imageModules.aiGeneration.observations} (Visual assessment only; not a certified forensic detector.)`,
       },
       {
         name: 'Visual Manipulation & Compositing',
-        status: !visualAvailable
-          ? 'unavailable'
-          : imageModules.manipulation.status === 'POSSIBLE_EDIT'
-            ? 'warning'
-            : 'passed',
+        status: manipSignalStatus,
         detail: imageModules.manipulation.observations,
       },
       {
         name: 'Metadata & Provenance Audit',
-        status: 'passed',
+        status: provenanceSignalStatus,
         detail: provenance.summary,
+      },
+      {
+        name: 'Reverse-Image Search',
+        status: 'unavailable',
+        detail: `${provenance.reverseSearchLabel} — Automated reverse-image lookup requires an external provider and is not configured.`,
       },
       {
         name: 'OCR & Multi-Claim Evidence Grounding',
@@ -1178,7 +1225,7 @@ CRITICAL RULES:
         detail: hasClaim
           ? `Extracted ${verifiableClaims.length} claim(s) (${imageModules.claimVerification.detectedLanguage || 'Multilingual'}). Overall Verdict: ${verdictLabel}.`
           : !ocrAvailable
-            ? ocrFailureNotice || aiNotice || 'Vision AI analysis was unavailable. File container metadata was audited.'
+            ? ocrFailureNotice || aiNotice || 'OCR text extraction was unavailable because Gemini Vision failed (no independent offline OCR engine is configured). File container metadata was audited.'
             : visionResult.extractedText
               ? `Text detected (${imageModules.claimVerification.detectedLanguage || 'Multilingual'}): "${visionResult.extractedText.slice(0, 100)}". No verifiable news claim detected.`
               : 'No verifiable claim or headline found in image.',

@@ -106,15 +106,15 @@ const CLAIM_FILLER_TOKENS = new Set([
 ]);
 
 const PREDICATE_SYNONYM_GROUPS: Record<string, string[]> = {
-  die: ['die', 'died', 'dies', 'dead', 'death', 'demise', 'passed away', 'passes away', 'pass away', 'passed on', 'breathed his last', 'breathed her last', 'no more', 'obituary', 'funeral', 'condolences', 'మరణం', 'మరణించారు', 'నిధనం', 'மரணம்', 'निधन'],
-  appoint: ['appoint', 'appointed', 'named', 'name', 'becomes', 'became', 'become', 'elected', 'selected', 'chosen', 'take over', 'takes over', 'took over', 'leads', 'leading', 'new'],
+  die: ['die', 'died', 'dies', 'dead', 'death', 'demise', 'passed away', 'passes away', 'pass away', 'passed on', 'breathed his last', 'breathed her last', 'no more', 'obituary', 'funeral', 'condolences', 'chanipoyaru', 'chanipoyadu', 'maraninchadu', 'maranincharu', 'mrutyuvu', 'మరణం', 'మరణించారు', 'నిధనం', 'மரணம்', 'निधन'],
+  appoint: ['appoint', 'appointed', 'named', 'name', 'becomes', 'became', 'become', 'elected', 'selected', 'chosen', 'take over', 'takes over', 'took over', 'leads', 'leading', 'new', 'niyamimpabaddaru', 'niyamakamu', 'ennukobaddaru'],
   captain: ['captain', 'skipper', 'captaincy', 'skippers', 'leadership'],
-  announce: ['announce', 'announced', 'announces', 'announcement', 'declare', 'declared', 'declares', 'confirmed', 'confirms', 'unveiled'],
+  announce: ['announce', 'announced', 'announces', 'announcement', 'declare', 'declared', 'declares', 'confirmed', 'confirms', 'unveiled', 'prakatana', 'prakatincharu', 'prakatinchindi'],
   launch: ['launch', 'launched', 'launches', 'liftoff', 'blast off', 'blasted off'],
   land: ['land', 'landed', 'lands', 'landing', 'touchdown', 'touched down'],
-  ban: ['ban', 'banned', 'bans', 'prohibit', 'prohibited', 'abolish', 'abolished', 'demonetise', 'demonetised', 'demonetized', 'curfew'],
-  win: ['win', 'won', 'wins', 'victory', 'champion', 'champions', 'title', 'gelichindi', 'gelichadu'],
-  flood: ['flood', 'floods', 'flooding', 'submerged', 'inundated', 'deluge', 'heavy rain', 'cyclone', 'వరదలు', 'వర్షాలు'],
+  ban: ['ban', 'banned', 'bans', 'prohibit', 'prohibited', 'abolish', 'abolished', 'demonetise', 'demonetised', 'demonetized', 'curfew', 'nishedham', 'nishedhincharu', 'raddu'],
+  win: ['win', 'won', 'wins', 'victory', 'champion', 'champions', 'title', 'gelichindi', 'gelichadu', 'gelicharu'],
+  flood: ['flood', 'floods', 'flooding', 'submerged', 'inundated', 'deluge', 'heavy rain', 'cyclone', 'varadalu', 'varshalu', 'bhaari varshalu', 'వరదలు', 'వర్షాలు'],
   protest: ['protest', 'protests', 'rally', 'agitation', 'demonstration', 'march'],
 };
 
@@ -620,7 +620,7 @@ export function evaluateSourceRelevanceForImageClaim(
   const detectedLang = lang || detectInputLanguage(claim);
   const profile = buildClaimProfile(claim, detectedLang);
 
-  const title = (source.headline || source.name || '').toLowerCase();
+  const title = (source.headline || source.title || source.name || '').toLowerCase();
   const snippet = (source.snippet || '').toLowerCase();
   const body = (source.evidenceText || '').toLowerCase();
   const combined = `${title} ${snippet} ${body}`.trim();
@@ -1530,7 +1530,7 @@ export async function verifyImageClaimWithContext(
       }
     }
   } else if (!apiKey) {
-    aiAnalysisStatus = 'INVALID_API_KEY';
+    aiAnalysisStatus = 'NO_API_KEY';
     aiNotice = 'Gemini API key is not configured; evaluated deterministically from retrieved sources.';
   }
 
@@ -1568,13 +1568,27 @@ export async function verifyImageClaimWithContext(
   const contextualEvidence: VerifiedSource[] = [];
   const relevantFinalSources: VerifiedSource[] = [];
 
+  const seenFinalUrls = new Set<string>();
+  const dedupSources = (arr: VerifiedSource[]) => {
+    const localSeen = new Set<string>();
+    return arr.filter((s) => {
+      const k = s.url ? s.url.trim().replace(/\/+$/, '').toLowerCase() : (s.name || '').trim().toLowerCase();
+      if (localSeen.has(k)) return false;
+      localSeen.add(k);
+      return true;
+    });
+  };
+
   for (let idx = 0; idx < relevantSources.length; idx++) {
     if (unrelatedIndices.has(idx)) continue; // Strictly exclude unrelated articles
 
     const src = relevantSources[idx];
+    const urlKey = src.url ? src.url.trim().replace(/\/+$/, '').toLowerCase() : (src.name || '').trim().toLowerCase();
+    if (seenFinalUrls.has(urlKey)) continue;
     // Re-check deterministic relevance so unrelated articles can never sneak into support/contradict
     const relCheck = evaluateSourceRelevanceForImageClaim(src, cleanClaim, langInfo);
     if (!relCheck.isRelevant) continue;
+    seenFinalUrls.add(urlKey);
 
     let stance: EvidenceStance = 'CONTEXTUAL';
     if (supportingSet.has(idx)) {
@@ -1603,6 +1617,8 @@ export async function verifyImageClaimWithContext(
     else if (stance === 'CONTRADICTING') contradictingEvidence.push(annotated);
     else contextualEvidence.push(annotated);
   }
+
+  const dedupedAll = dedupSources(relevantFinalSources);
 
   // 5. Enforce Headline-Only Rule: do NOT count headline-only snippets as full verification for TRUE
   const hasInspectedSupporting = supportingEvidence.some((s) => s.contentInspected === true);
@@ -1657,7 +1673,7 @@ export async function verifyImageClaimWithContext(
   }
   if (aiNotice) limitations.push(aiNotice);
 
-  const cappedSources = relevantFinalSources.slice(0, 5);
+  const cappedSources = dedupedAll.slice(0, 5);
 
   return {
     verdict: temporalContextEval.finalVerdict,

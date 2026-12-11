@@ -30,8 +30,8 @@ export const HistoryScreen: React.FC<{ navigation: any }> = ({ navigation }) => 
   const filteredHistory = history.filter((item) => {
     if (filter === 'TEXT' && item.type !== 'TEXT') return false;
     if (filter === 'IMAGE' && item.type !== 'IMAGE') return false;
-    if (filter === 'REAL' && item.verdict !== 'REAL') return false;
-    if (filter === 'FAKE' && item.verdict !== 'FAKE') return false;
+    if (filter === 'REAL' && item.verdict !== 'REAL' && item.verdict !== 'TRUE') return false;
+    if (filter === 'FAKE' && item.verdict !== 'FAKE' && item.verdict !== 'FALSE') return false;
 
     if (search.trim()) {
       const q = search.toLowerCase();
@@ -123,7 +123,6 @@ export const HistoryScreen: React.FC<{ navigation: any }> = ({ navigation }) => 
           }
           renderItem={({ item }) => {
             const isImage = item.type === 'IMAGE';
-            const isReal = item.verdict === 'REAL';
 
             return (
               <TouchableOpacity
@@ -158,7 +157,9 @@ export const HistoryScreen: React.FC<{ navigation: any }> = ({ navigation }) => 
                 </View>
 
                 <View style={styles.itemFooter}>
-                  <Text style={styles.confidenceText}>Confidence: {item.confidence}%</Text>
+                  <Text style={styles.confidenceText}>
+                    {typeof item.confidence === 'number' ? `Confidence: ${item.confidence}%` : (item.verdictLabel || item.verdict)}
+                  </Text>
                   <TouchableOpacity onPress={() => handleDelete(item.id)} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
                     <Ionicons name="trash-outline" size={14} color="#64748b" />
                   </TouchableOpacity>

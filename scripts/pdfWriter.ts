@@ -2,7 +2,9 @@ import fs from 'fs';
 
 export interface PdfCategorySummary {
   name: string;
+  target: number;
   total: number;
+  shortfall: number;
   passed: number;
   failed: number;
   skipped: number;
@@ -10,10 +12,20 @@ export interface PdfCategorySummary {
   passRate: string;
 }
 
+export interface PdfLayerSummary {
+  layer: string;
+  total: number;
+  passed: number;
+  failed: number;
+  skipped: number;
+  notRun: number;
+}
+
 export interface PdfTestCaseRow {
   id: string;
   name: string;
   category: string;
+  executionLayer?: string;
   objective: string;
   inputData: string;
   expectedResult: string;
@@ -31,6 +43,7 @@ export interface PdfReportInput {
   environment: string;
   durationSec: string;
   total: number;
+  targetTotal: number;
   passed: number;
   failed: number;
   skipped: number;
@@ -38,6 +51,7 @@ export interface PdfReportInput {
   passRate: string;
   overallVerdict: string;
   categories: PdfCategorySummary[];
+  layers?: PdfLayerSummary[];
   casesByCategory: Record<string, PdfTestCaseRow[]>;
 }
 
@@ -317,14 +331,14 @@ class SimplePdfBuilder {
 export function generateVerifyAiPdf(input: PdfReportInput, outputPaths: string[]): void {
   const docTitle =
     input.mode === 'CASES'
-      ? `${input.projectName} - Master Test Cases (1,500)`
+      ? `${input.projectName} - Test Cases Catalog (${input.total} Executed/Defined)`
       : `${input.projectName} - Automated QA Execution Report`;
 
   const pdf = new SimplePdfBuilder(docTitle);
 
   pdf.addTitleBlock(
     input.mode === 'CASES'
-      ? 'VerifyAI - Automated Test Case Specification (1,500 Cases)'
+      ? `VerifyAI - Automated Test Case Catalog (${input.total} Cases)`
       : 'VerifyAI - Automated Test Execution Report',
     `${input.subtitle} | Generated: ${input.generatedAt}`
   );
@@ -335,7 +349,7 @@ export function generateVerifyAiPdf(input: PdfReportInput, outputPaths: string[]
     ['Target Environment', input.environment],
     ['Generated Timestamp', input.generatedAt],
     ['Total Test Duration', `${input.durationSec} seconds`],
-    ['Total Test Cases', `${input.total} (5 categories x 300 cases)`],
+    ['Actual Test Cases Counted', `${input.total} (Target Benchmark: ${input.targetTotal})`],
     ['Passed', `${input.passed}`],
     ['Failed', `${input.failed}`],
     ['Skipped', `${input.skipped}`],
@@ -344,26 +358,44 @@ export function generateVerifyAiPdf(input: PdfReportInput, outputPaths: string[]
     ['Overall Verdict', input.overallVerdict],
   ]);
 
-  pdf.addSectionHeading('2. Testing Methodology');
+  pdf.addSectionHeading('2. Testing Methodology & Honesty Policy');
   pdf.addParagraph(
-    'VerifyAI employs an automated, multi-layered Vitest verification matrix covering positive functional flows, negative validation boundaries, error handling, security defenses, concurrency/load stress benchmarks, and Web & Mobile UI integration assertions. All test statuses reflect actual execution output (PASSED, FAILED, SKIPPED, or NOT_RUN); no unexecuted tests are reported as passed.'
+    'VerifyAI executes Vitest component/route/service tests alongside explicit live Selenium/Appium E2E slots. Mocked unit/component checks, live integration checks, and unavailable browser/device E2E checks are separated cleanly. Categories below target are reported honestly with their exact shortfall; unavailable live browser/device tests are reported as SKIPPED rather than simulated as passed.'
   );
 
-  pdf.addSectionHeading('3. Five Testing Categories Summary (300 Test Cases Each)');
+  pdf.addSectionHeading('3. Category-Wise Results (Target vs. Actual)');
   pdf.addTable(
-    ['Testing Category', 'Total', 'Passed', 'Failed', 'Skipped', 'Not Run', 'Pass %'],
-    [220, 46, 52, 46, 52, 52, 55],
+    ['Testing Category', 'Target', 'Actual', 'Shortfall', 'Passed', 'Failed', 'Skipped', 'Pass %'],
+    [168, 42, 42, 48, 46, 42, 48, 48],
     input.categories.map((c) => [
       c.name,
+      String(c.target),
       String(c.total),
+      String(c.shortfall),
       String(c.passed),
       String(c.failed),
       String(c.skipped),
-      String(c.notRun),
       c.passRate,
     ]),
-    8.2
+    7.8
   );
+
+  if (input.layers && input.layers.length > 0) {
+    pdf.addSectionHeading('Execution Layer Breakdown (Unit vs. Integration vs. Browser/Device E2E)');
+    pdf.addTable(
+      ['Execution Layer', 'Total', 'Passed', 'Failed', 'Skipped', 'Not Run'],
+      [230, 56, 56, 56, 62, 62],
+      input.layers.map((l) => [
+        l.layer,
+        String(l.total),
+        String(l.passed),
+        String(l.failed),
+        String(l.skipped),
+        String(l.notRun),
+      ]),
+      7.8
+    );
+  }
 
   if (input.mode === 'REPORT') {
     pdf.addSectionHeading('4. Failed & Skipped Test Details');
@@ -376,7 +408,7 @@ export function generateVerifyAiPdf(input: PdfReportInput, outputPaths: string[]
       }
     }
     if (nonPassed.length === 0) {
-      pdf.addParagraph('All 1,500 executed test cases passed with 0 failures, 0 skipped, and 0 unexecuted cases.');
+      pdf.addParagraph(`All ${input.total} counted test cases passed with 0 failures, 0 skipped, and 0 unexecuted cases.`);
     } else {
       pdf.addTable(
         ['Test ID', 'Category', 'Test Name', 'Status', 'Details / Reason'],
@@ -394,7 +426,7 @@ export function generateVerifyAiPdf(input: PdfReportInput, outputPaths: string[]
   }
 
   const detailsHeadingNum = input.mode === 'REPORT' ? '5' : '4';
-  pdf.addSectionHeading(`${detailsHeadingNum}. Detailed Test Cases by Category (1,500 Total)`);
+  pdf.addSectionHeading(`${detailsHeadingNum}. Detailed Test Cases by Category (${input.total} Total)`);
 
   for (const cat of input.categories) {
     const cases = input.casesByCategory[cat.name] || [];

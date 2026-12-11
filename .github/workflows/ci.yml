@@ -26,8 +26,13 @@ jobs:
           node-version: '24'
           cache: 'npm'
 
-      - name: Install dependencies
-        run: npm ci || npm install
+      - name: Install root dependencies (strict lockfile)
+        run: npm ci
+
+      - name: Install mobile dependencies & validate mobile TypeScript
+        run: |
+          npm --prefix mobile ci
+          npm --prefix mobile exec -- tsc --noEmit
 
       - name: Client TypeScript Validation (tsc -b)
         run: npx tsc -b
@@ -50,7 +55,7 @@ jobs:
           retention-days: 14
 
   automated-test-matrix:
-    name: 2. Five-Category Test Matrix (1,500 Tests) & Excel/PDF Reports
+    name: 2. Five-Category Test Matrix & Honest Excel/PDF Reports
     needs: validate-and-build
     runs-on: ubuntu-latest
     steps:
@@ -63,13 +68,13 @@ jobs:
           node-version: '24'
           cache: 'npm'
 
-      - name: Install dependencies
-        run: npm ci || npm install
+      - name: Install root dependencies (strict lockfile)
+        run: npm ci
 
       - name: Build Production Bundle for Build Validation Checks
         run: npm run build
 
-      - name: Run All 5 Test Categories (1,500 Tests) & Generate Excel + PDF Reports
+      - name: Run All 5 Test Categories & Generate Excel + PDF Reports
         id: generate_reports
         env:
           NODE_ENV: test
@@ -116,7 +121,7 @@ jobs:
             }
           '
 
-      - name: Validate Generated Excel & PDF Reports (5 Categories x 300 = 1,500)
+      - name: Validate Generated Excel & PDF Reports (Reconciled Totals)
         if: always()
         run: npx vitest run tests/excel-report-validation.test.ts
 
@@ -186,6 +191,7 @@ jobs:
           name: selenium-report
           path: reports/selenium-report/
           retention-days: 30
+          if-no-files-found: error
 
       - name: Upload Appium Report Artifact
         if: always()
@@ -194,6 +200,7 @@ jobs:
           name: appium-report
           path: reports/appium-report/
           retention-days: 30
+          if-no-files-found: error
 
       - name: Upload Load Report Artifact
         if: always()
@@ -202,6 +209,7 @@ jobs:
           name: load-report
           path: reports/load-report/
           retention-days: 30
+          if-no-files-found: error
 
       - name: Upload Security Report Artifact
         if: always()
@@ -210,6 +218,7 @@ jobs:
           name: security-report
           path: reports/security-report/
           retention-days: 30
+          if-no-files-found: error
 
       - name: Enforce Zero Test Failures After Artifact Upload
         if: always()
@@ -217,13 +226,13 @@ jobs:
           node -e '
             const fs = require("fs");
             const s = JSON.parse(fs.readFileSync("reports/test-summary.json", "utf8"));
-            console.log("Test Summary:", s.total, "Total |", s.passed, "Passed |", s.failed, "Failed |", s.skipped, "Skipped |", s.notRun, "Not Run");
-            if (s.total !== 1500) {
-              console.error("Expected 1500 test cases, found", s.total);
+            console.log("Test Summary:", s.total, "Total |", s.passed, "Passed |", s.failed, "Failed |", s.skipped, "Skipped |", s.notRun, "Not Run | Target:", s.targetTotal);
+            if (!s.total || (s.passed + s.failed + s.skipped + s.notRun) !== s.total) {
+              console.error("Test summary counts do not reconcile:", s);
               process.exit(1);
             }
             if (s.failed > 0) {
-              console.error("Test execution failed with", s.failed, "failing test(s). Reports were uploaded.");
+              console.error("Test execution failed with", s.failed, "failing test(s). Diagnostic reports were uploaded.");
               process.exit(1);
             }
           '
@@ -242,11 +251,11 @@ jobs:
           node-version: '24'
           cache: 'npm'
 
-      - name: Install dependencies
-        run: npm ci || npm install
+      - name: Install root dependencies (strict lockfile)
+        run: npm ci
 
       - name: Run Text & Image End-to-End Tests
-        run: npx vitest run tests/api-verification.test.ts
+        run: npx vitest run tests/api-verification.test.ts tests/image-verification-accuracy.test.ts
         env:
           NODE_ENV: test
 

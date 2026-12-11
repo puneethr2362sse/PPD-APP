@@ -2,7 +2,12 @@ import fs from 'fs';
 import path from 'path';
 import { execSync } from 'child_process';
 import * as XLSX from 'xlsx';
-import { generateVerifyAiPdf, type PdfCategorySummary, type PdfTestCaseRow } from './pdfWriter.js';
+import {
+  generateVerifyAiPdf,
+  type PdfCategorySummary,
+  type PdfLayerSummary,
+  type PdfTestCaseRow,
+} from './pdfWriter.js';
 
 interface VitestAssertion {
   ancestorTitles: string[];
@@ -36,6 +41,7 @@ interface FormattedTestCase {
   'Test ID': string;
   'Test Name': string;
   'Category': string;
+  'Execution Layer': string;
   'Objective': string;
   'Input / Test Data': string;
   'Expected Result': string;
@@ -44,12 +50,14 @@ interface FormattedTestCase {
   'Execution Time': string;
   'Execution Timestamp': string;
   'Error/Failure Message': string;
-  // Backward-compatible columns
   'Scenario': string;
   'Status': ExecutionStatus;
   'PASS/FAIL': 'PASS' | 'FAIL' | 'SKIP' | 'NOT_RUN';
   'Test Suite': string;
 }
+
+const TARGET_PER_CATEGORY = 300;
+const TARGET_TOTAL = 1500;
 
 const CATEGORY_SHEETS = {
   API: 'API Functional Testing',
@@ -60,7 +68,6 @@ const CATEGORY_SHEETS = {
 } as const;
 
 function extractTestIdAndName(rawTitle: string, fallbackPrefix: string, index: number): { id: string; name: string } {
-  // Match IDs like API-001, VER-001, IMG-01, TXT-01, SEC-AUTH-01, VIS-FIX-01, EVD-068, REQ-01, Scenario 1, Case 1, WEB-001, MOB-001, LOAD-001, SEC-001
   const codeMatch = rawTitle.match(/^([A-Z]+(?:-[A-Z]+)*-\d+)\s*:\s*(.+)$/i);
   if (codeMatch) {
     return { id: codeMatch[1].toUpperCase(), name: codeMatch[2].trim() };
@@ -76,80 +83,58 @@ function extractTestIdAndName(rawTitle: string, fallbackPrefix: string, index: n
   };
 }
 
-function deriveInputAndExpected(testName: string, ancestorTitles: string[], category: string): {
+function classifyExecutionLayer(normalizedPath: string, rawTitle: string): string {
+  if (rawTitle.includes('[Selenium WebDriver E2E]')) return 'Browser E2E (Selenium)';
+  if (rawTitle.includes('[Appium Device E2E]')) return 'Device E2E (Appium)';
+  if (normalizedPath.endsWith('/api-verification.test.ts')) return 'Integration (Live / E2E)';
+  if (normalizedPath.includes('/api-functional/')) return 'Integration (Express / Serverless Routes)';
+  if (normalizedPath.includes('/selenium-web/') || normalizedPath.includes('/appium-mobile/')) {
+    return 'Component SSR & Service Unit';
+  }
+  return 'Unit / Service (Mocked I/O)';
+}
+
+function deriveInputAndExpected(
+  testName: string,
+  ancestorTitles: string[],
+  category: string,
+  executionLayer: string
+): {
   objective: string;
   inputData: string;
   expectedResult: string;
 } {
   const section = ancestorTitles.length > 0 ? ancestorTitles[ancestorTitles.length - 1] : category;
-  const objective = `Verify (${section}): ${testName}`;
+  const objective = `[${executionLayer}] (${section}) ${testName}`;
   const lower = testName.toLowerCase();
 
-  let inputData = `Automated ${category} fixture / payload (${section})`;
+  let inputData = `${executionLayer} suite input (${section})`;
   if (lower.includes('image') || lower.includes('png') || lower.includes('jpeg') || lower.includes('webp') || lower.includes('gif')) {
-    inputData = 'Base64 binary image payload + Vision/forensics mock or buffer headers';
+    inputData = 'Base64 binary image payload / container buffer headers';
   } else if (lower.includes('otp') || lower.includes('login') || lower.includes('register') || lower.includes('auth') || lower.includes('token')) {
-    inputData = 'User credentials / 4-digit OTP / signed bearer token payload';
+    inputData = 'User credentials / OTP payload / HMAC bearer token';
   } else if (lower.includes('rss') || lower.includes('news')) {
-    inputData = 'RSS XML news feed query & category filter parameters';
+    inputData = 'News feed query & RSS XML fixture';
   } else if (lower.includes('telugu') || lower.includes('tamil') || lower.includes('hindi') || lower.includes('multilingual')) {
     inputData = 'Multilingual Unicode / Romanized Telugu claim string';
-  } else if (lower.includes('sql') || lower.includes('nosql') || lower.includes('xss') || lower.includes('cors') || lower.includes('injection')) {
-    inputData = 'Adversarial security test payload & boundary sanitizer inputs';
-  } else if (lower.includes('concurrent') || lower.includes('100') || lower.includes('50') || lower.includes('throughput') || lower.includes('latency')) {
-    inputData = 'High-concurrency batch workload & timing threshold assertions';
-  } else if (lower.includes('mobile') || lower.includes('expo') || lower.includes('touch') || lower.includes('tab')) {
-    inputData = 'React Native / Expo mobile screen & gesture state fixture';
-  } else if (lower.includes('web') || lower.includes('desktop') || lower.includes('navbar') || lower.includes('resultpage')) {
-    inputData = 'Web React component / router state & viewport fixture';
+  } else if (lower.includes('injection') || lower.includes('xss') || lower.includes('cors') || lower.includes('idor') || lower.includes('tamper')) {
+    inputData = 'Adversarial security payload & route boundary request';
   }
 
-  let expectedResult = 'All assertions pass with expected status, data integrity, and zero unhandled errors.';
-  if (lower.includes('reject') || lower.includes('invalid') || lower.includes('400') || lower.includes('401') || lower.includes('403') || lower.includes('404') || lower.includes('409') || lower.includes('413') || lower.includes('503')) {
-    expectedResult = 'Request is cleanly rejected with expected HTTP/validation error without leaking internals.';
+  let expectedResult = 'Application assertion passes within expected contract and boundary rules.';
+  if (executionLayer.startsWith('Browser E2E') || executionLayer.startsWith('Device E2E')) {
+    expectedResult = 'Runs end-to-end when Selenium/Appium server is configured; otherwise reports SKIPPED.';
+  } else if (lower.includes('reject') || lower.includes('invalid') || lower.includes('400') || lower.includes('401') || lower.includes('403') || lower.includes('413') || lower.includes('503')) {
+    expectedResult = 'Rejected cleanly with expected 4xx/5xx validation error without leaking secrets.';
   } else if (lower.includes('false') || lower.includes('contradict') || lower.includes('debunk')) {
-    expectedResult = 'Claim is classified as FALSE / CONTRADICTED with contradicting evidence separated.';
+    expectedResult = 'Classified as FALSE / CONTRADICTED with contradicting evidence separated.';
   } else if (lower.includes('misleading') || lower.includes('out of context')) {
-    expectedResult = 'Context mismatch is flagged as MISLEADING / OUT OF CONTEXT while preserving factual status.';
+    expectedResult = 'Flags MISLEADING context while keeping underlying factual status separate.';
   } else if (lower.includes('unverified') || lower.includes('insufficient')) {
-    expectedResult = 'Returns UNVERIFIED / INSUFFICIENT EVIDENCE without fabricating scores or sources.';
+    expectedResult = 'Returns UNVERIFIED / INSUFFICIENT EVIDENCE without fabricating sources.';
   }
 
   return { objective, inputData, expectedResult };
-}
-
-function selectBalancedHalf(tests: FormattedTestCase[], targetCount: number, tagPrefix: string): FormattedTestCase[] {
-  if (tests.length <= targetCount) {
-    return tests.map((t) => ({ ...t, Category: `${t.Category} (${tagPrefix})` }));
-  }
-  // Group by top-level section in Scenario so every UI feature area is evenly represented
-  const bySection = new Map<string, FormattedTestCase[]>();
-  for (const t of tests) {
-    const parts = t.Scenario.split(' > ');
-    const sec = parts.length >= 2 ? parts[1] : 'General';
-    if (!bySection.has(sec)) bySection.set(sec, []);
-    bySection.get(sec)!.push(t);
-  }
-
-  const selected: FormattedTestCase[] = [];
-  const sections = Array.from(bySection.values());
-  let round = 0;
-  while (selected.length < targetCount) {
-    let addedInRound = false;
-    for (const secList of sections) {
-      if (round < secList.length && selected.length < targetCount) {
-        const item = secList[round];
-        selected.push({
-          ...item,
-          Category: `Web & Mobile UI Testing (${tagPrefix})`,
-        });
-        addedInRound = true;
-      }
-    }
-    if (!addedInRound) break;
-    round++;
-  }
-  return selected;
 }
 
 async function runTestsAndGenerateReport() {
@@ -174,15 +159,15 @@ async function runTestsAndGenerateReport() {
   });
 
   console.log('====================================================');
-  console.log('Running VerifyAI Automated Test Matrix (5 Categories x 300 = 1,500 Tests)');
+  console.log('Running VerifyAI Automated Test Matrix (5 Categories, Honest Accounting)');
   console.log('====================================================');
 
   const startTime = Date.now();
   const testFilesToRun = [
     'tests/api-verification.test.ts',
     'tests/verifyai-comprehensive.test.ts',
-    'tests/image-verification-accuracy.test.ts',
     'tests/api-functional/api-functional-suite.test.ts',
+    'tests/image-verification-accuracy.test.ts',
     'tests/evidence-verification.test.ts',
     'tests/evidence-verification/evidence-expansion.test.ts',
     'tests/security/security-suite.test.ts',
@@ -215,19 +200,16 @@ async function runTestsAndGenerateReport() {
   const allWebTests: FormattedTestCase[] = [];
   const allMobileTests: FormattedTestCase[] = [];
 
-  const seenIdsByCategory = new Map<string, Set<string>>();
-
-  const makeUniqueId = (catKey: string, candidateId: string): string => {
-    if (!seenIdsByCategory.has(catKey)) seenIdsByCategory.set(catKey, new Set());
-    const set = seenIdsByCategory.get(catKey)!;
-    if (!set.has(candidateId)) {
-      set.add(candidateId);
+  const seenIdsGlobal = new Set<string>();
+  const makeUniqueId = (candidateId: string): string => {
+    if (!seenIdsGlobal.has(candidateId)) {
+      seenIdsGlobal.add(candidateId);
       return candidateId;
     }
     let suffix = 2;
-    while (set.has(`${candidateId}-${suffix}`)) suffix++;
+    while (seenIdsGlobal.has(`${candidateId}-${suffix}`)) suffix++;
     const unique = `${candidateId}-${suffix}`;
-    set.add(unique);
+    seenIdsGlobal.add(unique);
     return unique;
   };
 
@@ -241,14 +223,14 @@ async function runTestsAndGenerateReport() {
     if (
       normalizedPath.includes('/api-functional/') ||
       normalizedPath.endsWith('/api-verification.test.ts') ||
-      normalizedPath.endsWith('/verifyai-comprehensive.test.ts') ||
-      normalizedPath.endsWith('/image-verification-accuracy.test.ts')
+      normalizedPath.endsWith('/verifyai-comprehensive.test.ts')
     ) {
       targetBucket = 'API';
       categoryLabel = CATEGORY_SHEETS.API;
       idPrefix = 'API';
     } else if (
       normalizedPath.endsWith('/evidence-verification.test.ts') ||
+      normalizedPath.endsWith('/image-verification-accuracy.test.ts') ||
       normalizedPath.includes('/evidence-verification/')
     ) {
       targetBucket = 'EVIDENCE';
@@ -264,11 +246,11 @@ async function runTestsAndGenerateReport() {
       idPrefix = 'LOAD';
     } else if (normalizedPath.includes('/selenium-web/')) {
       targetBucket = 'WEB';
-      categoryLabel = CATEGORY_SHEETS.UI;
+      categoryLabel = `${CATEGORY_SHEETS.UI} (Web)`;
       idPrefix = 'WEB';
     } else if (normalizedPath.includes('/appium-mobile/')) {
       targetBucket = 'MOBILE';
-      categoryLabel = CATEGORY_SHEETS.UI;
+      categoryLabel = `${CATEGORY_SHEETS.UI} (Mobile)`;
       idPrefix = 'MOB';
     }
 
@@ -276,7 +258,8 @@ async function runTestsAndGenerateReport() {
 
     fileResult.assertionResults.forEach((test, idx) => {
       const { id: rawId, name: testName } = extractTestIdAndName(test.title, idPrefix, idx);
-      const uniqueId = makeUniqueId(targetBucket!, rawId);
+      const uniqueId = makeUniqueId(rawId);
+      const executionLayer = classifyExecutionLayer(normalizedPath, test.title);
 
       const scenario =
         test.ancestorTitles.length > 0 ? `${test.ancestorTitles.join(' > ')} > ${testName}` : testName;
@@ -291,7 +274,13 @@ async function runTestsAndGenerateReport() {
       const failureMsg =
         test.failureMessages && test.failureMessages.length > 0
           ? test.failureMessages.join(' | ').replace(/\s+/g, ' ').substring(0, 500)
-          : 'None';
+          : execStatus === 'SKIPPED'
+            ? executionLayer.startsWith('Browser E2E')
+              ? 'Selenium WebDriver server not configured'
+              : executionLayer.startsWith('Device E2E')
+                ? 'Appium device server not configured'
+                : 'Skipped by test condition in current environment'
+            : 'None';
 
       const passFail: FormattedTestCase['PASS/FAIL'] =
         execStatus === 'PASSED'
@@ -305,14 +294,15 @@ async function runTestsAndGenerateReport() {
       const { objective, inputData, expectedResult } = deriveInputAndExpected(
         testName,
         test.ancestorTitles,
-        categoryLabel
+        categoryLabel,
+        executionLayer
       );
 
       const actualResult =
         execStatus === 'PASSED'
-          ? `Assertion passed in ${durationStr} with zero errors.`
+          ? `Assertion passed in ${durationStr} (${executionLayer}).`
           : execStatus === 'SKIPPED'
-            ? 'Skipped during run (external service/network unavailable in current environment).'
+            ? `SKIPPED: ${failureMsg}`
             : execStatus === 'NOT_RUN'
               ? 'Test was pending / not executed.'
               : `Failed: ${failureMsg}`;
@@ -323,6 +313,7 @@ async function runTestsAndGenerateReport() {
         'Test ID': uniqueId,
         'Test Name': testName,
         'Category': categoryLabel,
+        'Execution Layer': executionLayer,
         'Objective': objective,
         'Input / Test Data': inputData,
         'Expected Result': expectedResult,
@@ -356,10 +347,8 @@ async function runTestsAndGenerateReport() {
   allWebTests.sort(sortById);
   allMobileTests.sort(sortById);
 
-  // Category 5 combines 150 Web UI + 150 Mobile UI = 300 executed test cases
-  const selectedWebForUi = selectBalancedHalf(allWebTests, 150, 'Web UI');
-  const selectedMobileForUi = selectBalancedHalf(allMobileTests, 150, 'Mobile UI');
-  const webAndMobileUiTests: FormattedTestCase[] = [...selectedWebForUi, ...selectedMobileForUi];
+  // Category 5 includes all real Web + Mobile tests honestly (no slicing/padding)
+  const webAndMobileUiTests: FormattedTestCase[] = [...allWebTests, ...allMobileTests];
 
   const getMetrics = (list: FormattedTestCase[]) => {
     const total = list.length;
@@ -367,8 +356,9 @@ async function runTestsAndGenerateReport() {
     const failed = list.filter((t) => t['Execution Status'] === 'FAILED').length;
     const skipped = list.filter((t) => t['Execution Status'] === 'SKIPPED').length;
     const notRun = list.filter((t) => t['Execution Status'] === 'NOT_RUN').length;
+    const shortfall = Math.max(0, TARGET_PER_CATEGORY - total);
     const passPct = total > 0 ? ((passed / total) * 100).toFixed(2) + '%' : '0.00%';
-    return { total, passed, failed, skipped, notRun, passPct };
+    return { total, shortfall, passed, failed, skipped, notRun, passPct };
   };
 
   const apiMetrics = getMetrics(apiFunctionalTests);
@@ -376,63 +366,63 @@ async function runTestsAndGenerateReport() {
   const securityMetrics = getMetrics(securityTests);
   const loadMetrics = getMetrics(loadTests);
   const uiMetrics = getMetrics(webAndMobileUiTests);
-
   const webAllMetrics = getMetrics(allWebTests);
   const mobileAllMetrics = getMetrics(allMobileTests);
 
-  // Web Build Validation Suite (kept for web-build-report.xlsx artifact compatibility)
+  // Build validation checks with real error diagnostics
   const buildTests: FormattedTestCase[] = [];
   const buildTimestamp = new Date().toISOString();
 
-  let clientTscPass = false;
-  let clientTscDuration = '0ms';
-  const t0 = Date.now();
-  try {
-    execSync('npx tsc -b', { cwd: rootDir, stdio: 'pipe', shell: true });
-    clientTscPass = true;
-  } catch {}
-  clientTscDuration = `${Date.now() - t0}ms`;
+  const runExecCheck = (cmd: string): { ok: boolean; duration: string; errText: string } => {
+    const tStart = Date.now();
+    try {
+      execSync(cmd, { cwd: rootDir, stdio: 'pipe', shell: true });
+      return { ok: true, duration: `${Date.now() - tStart}ms`, errText: 'None' };
+    } catch (err: any) {
+      const msg = (err?.stderr?.toString() || err?.stdout?.toString() || err?.message || 'Command failed')
+        .replace(/\s+/g, ' ')
+        .slice(0, 300);
+      return { ok: false, duration: `${Date.now() - tStart}ms`, errText: msg };
+    }
+  };
+
+  const clientTsc = runExecCheck('npx tsc -b');
   buildTests.push({
     'Test ID': 'BLD-001',
     'Test Name': 'Client TypeScript Validation (tsc -b)',
     'Category': 'Web Build Validation Suite',
+    'Execution Layer': 'Build Validation',
     'Objective': 'Validate zero TypeScript errors across frontend client code.',
     'Input / Test Data': 'tsconfig.app.json + src/**',
-    'Expected Result': 'Zero TypeScript compilation or type errors across frontend codebase',
-    'Actual Result': clientTscPass ? `Type check passed in ${clientTscDuration} with 0 errors` : 'Client TypeScript compilation errors detected',
-    'Execution Status': clientTscPass ? 'PASSED' : 'FAILED',
-    'Execution Time': clientTscDuration,
+    'Expected Result': 'Zero TypeScript compilation errors across frontend codebase',
+    'Actual Result': clientTsc.ok ? `Type check passed in ${clientTsc.duration}` : `Failed: ${clientTsc.errText}`,
+    'Execution Status': clientTsc.ok ? 'PASSED' : 'FAILED',
+    'Execution Time': clientTsc.duration,
     'Execution Timestamp': buildTimestamp,
-    'Error/Failure Message': clientTscPass ? 'None' : 'TypeScript compilation failure',
+    'Error/Failure Message': clientTsc.errText,
     'Scenario': 'Client TypeScript Compilation & Syntax Integrity',
-    'Status': clientTscPass ? 'PASSED' : 'FAILED',
-    'PASS/FAIL': clientTscPass ? 'PASS' : 'FAIL',
+    'Status': clientTsc.ok ? 'PASSED' : 'FAILED',
+    'PASS/FAIL': clientTsc.ok ? 'PASS' : 'FAIL',
     'Test Suite': 'Web Build Validation Suite',
   });
 
-  let serverTscPass = false;
-  let serverTscDuration = '0ms';
-  const t1 = Date.now();
-  try {
-    execSync('npx tsc -p tsconfig.server.json --noEmit', { cwd: rootDir, stdio: 'pipe', shell: true });
-    serverTscPass = true;
-  } catch {}
-  serverTscDuration = `${Date.now() - t1}ms`;
+  const serverTsc = runExecCheck('npx tsc -p tsconfig.server.json --noEmit');
   buildTests.push({
     'Test ID': 'BLD-002',
     'Test Name': 'Server TypeScript Validation (tsconfig.server.json)',
     'Category': 'Web Build Validation Suite',
+    'Execution Layer': 'Build Validation',
     'Objective': 'Validate zero TypeScript errors across backend server and api/ routes.',
     'Input / Test Data': 'tsconfig.server.json + server/** + api/**',
     'Expected Result': 'Zero TypeScript errors across server and api/ edge proxy codebase',
-    'Actual Result': serverTscPass ? `Type check passed in ${serverTscDuration} with 0 errors` : 'Server TypeScript compilation errors detected',
-    'Execution Status': serverTscPass ? 'PASSED' : 'FAILED',
-    'Execution Time': serverTscDuration,
+    'Actual Result': serverTsc.ok ? `Type check passed in ${serverTsc.duration}` : `Failed: ${serverTsc.errText}`,
+    'Execution Status': serverTsc.ok ? 'PASSED' : 'FAILED',
+    'Execution Time': serverTsc.duration,
     'Execution Timestamp': buildTimestamp,
-    'Error/Failure Message': serverTscPass ? 'None' : 'Server TypeScript compilation failure',
+    'Error/Failure Message': serverTsc.errText,
     'Scenario': 'Server & Edge Function TypeScript Validation',
-    'Status': serverTscPass ? 'PASSED' : 'FAILED',
-    'PASS/FAIL': serverTscPass ? 'PASS' : 'FAIL',
+    'Status': serverTsc.ok ? 'PASSED' : 'FAILED',
+    'PASS/FAIL': serverTsc.ok ? 'PASS' : 'FAIL',
     'Test Suite': 'Web Build Validation Suite',
   });
 
@@ -441,6 +431,7 @@ async function runTestsAndGenerateReport() {
     'Test ID': 'BLD-003',
     'Test Name': 'Production Build Shell Verification',
     'Category': 'Web Build Validation Suite',
+    'Execution Layer': 'Build Validation',
     'Objective': 'Verify production Vite bundle emits dist/index.html.',
     'Input / Test Data': 'dist/index.html',
     'Expected Result': 'Vite builds production bundle and emits static index.html into dist/',
@@ -465,7 +456,7 @@ async function runTestsAndGenerateReport() {
         content.includes('BEGIN PRIVATE KEY') ||
         content.includes('BEGIN RSA PRIVATE KEY') ||
         content.includes('FIREBASE_PRIVATE_KEY') ||
-        content.includes('SERVICE_ACCOUNT')
+        content.includes('GEMINI_API_KEY')
       ) {
         secretFound = true;
         break;
@@ -476,27 +467,58 @@ async function runTestsAndGenerateReport() {
     'Test ID': 'BLD-004',
     'Test Name': 'Client Bundle Secret Audit',
     'Category': 'Web Build Validation Suite',
-    'Objective': 'Verify zero private keys or backend secrets appear in client JS bundle.',
+    'Execution Layer': 'Build Validation',
+    'Objective': 'Verify zero private keys or server API keys appear in client JS bundle.',
     'Input / Test Data': 'dist/assets/*.js',
-    'Expected Result': 'Zero private keys, service account secrets, or server credentials in client static JS bundle',
-    'Actual Result': !secretFound ? 'Clean client bundle: 0 private keys or backend credentials exposed' : 'Exposed private key detected in bundle',
-    'Execution Status': !secretFound ? 'PASSED' : 'FAILED',
+    'Expected Result': 'Zero private keys or server credentials in client static JS bundle',
+    'Actual Result': !distExists
+      ? 'Not audited: dist/assets missing'
+      : !secretFound
+        ? 'Clean client bundle: 0 private keys or server credentials exposed'
+        : 'Exposed credential pattern detected in bundle',
+    'Execution Status': !distExists ? 'NOT_RUN' : !secretFound ? 'PASSED' : 'FAILED',
     'Execution Time': '8ms',
     'Execution Timestamp': buildTimestamp,
-    'Error/Failure Message': !secretFound ? 'None' : 'Secret found in bundle',
+    'Error/Failure Message': !distExists ? 'dist/ not built' : !secretFound ? 'None' : 'Secret pattern found in bundle',
     'Scenario': 'Client Bundle Zero-Secrets Leakage Security Audit',
-    'Status': !secretFound ? 'PASSED' : 'FAILED',
-    'PASS/FAIL': !secretFound ? 'PASS' : 'FAIL',
+    'Status': !distExists ? 'NOT_RUN' : !secretFound ? 'PASSED' : 'FAILED',
+    'PASS/FAIL': !distExists ? 'NOT_RUN' : !secretFound ? 'PASS' : 'FAIL',
     'Test Suite': 'Web Build Validation Suite',
   });
 
   const buildMetrics = getMetrics(buildTests);
+
+  const allCategoryTests = [
+    ...apiFunctionalTests,
+    ...evidenceTests,
+    ...securityTests,
+    ...loadTests,
+    ...webAndMobileUiTests,
+  ];
+
+  // Execution layer reconciliation
+  const layerMap = new Map<string, FormattedTestCase[]>();
+  for (const row of allCategoryTests) {
+    const l = row['Execution Layer'];
+    if (!layerMap.has(l)) layerMap.set(l, []);
+    layerMap.get(l)!.push(row);
+  }
+  const layerSummaries: PdfLayerSummary[] = Array.from(layerMap.entries()).map(([layer, list]) => ({
+    layer,
+    total: list.length,
+    passed: list.filter((t) => t['Execution Status'] === 'PASSED').length,
+    failed: list.filter((t) => t['Execution Status'] === 'FAILED').length,
+    skipped: list.filter((t) => t['Execution Status'] === 'SKIPPED').length,
+    notRun: list.filter((t) => t['Execution Status'] === 'NOT_RUN').length,
+  }));
 
   const totalAll = apiMetrics.total + evidenceMetrics.total + securityMetrics.total + loadMetrics.total + uiMetrics.total;
   const totalPassed = apiMetrics.passed + evidenceMetrics.passed + securityMetrics.passed + loadMetrics.passed + uiMetrics.passed;
   const totalFailed = apiMetrics.failed + evidenceMetrics.failed + securityMetrics.failed + loadMetrics.failed + uiMetrics.failed;
   const totalSkipped = apiMetrics.skipped + evidenceMetrics.skipped + securityMetrics.skipped + loadMetrics.skipped + uiMetrics.skipped;
   const totalNotRun = apiMetrics.notRun + evidenceMetrics.notRun + securityMetrics.notRun + loadMetrics.notRun + uiMetrics.notRun;
+  const totalShortfall = apiMetrics.shortfall + evidenceMetrics.shortfall + securityMetrics.shortfall + loadMetrics.shortfall + uiMetrics.shortfall;
+
   const overallPassPct = totalAll > 0 ? ((totalPassed / totalAll) * 100).toFixed(2) + '%' : '0.00%';
   const totalDurationSec = ((Date.now() - startTime) / 1000).toFixed(2);
   const generatedIso = new Date().toISOString();
@@ -505,56 +527,66 @@ async function runTestsAndGenerateReport() {
       ? `FAILED (${totalFailed} failures)`
       : totalSkipped > 0 || totalNotRun > 0
         ? `PASSED WITH SKIPS (${totalPassed}/${totalAll} passed, ${totalSkipped} skipped, ${totalNotRun} not run)`
-        : 'PASSED (100% SUCCESS)';
+        : totalAll > 0
+          ? 'PASSED (100% EXECUTED PASSED)'
+          : 'NO TESTS EXECUTED';
 
   const summaryRows = [
-    { 'VerifyAI QA Dashboard': 'Project Name', 'Value / Metric': 'VerifyAI', 'Details': 'Neural Fact-Checking & Forensics Platform' },
-    { 'VerifyAI QA Dashboard': 'Generated Timestamp', 'Value / Metric': generatedIso, 'Details': 'Node.js / TypeScript / Vitest' },
-    { 'VerifyAI QA Dashboard': 'Target Environment', 'Value / Metric': process.env.CI ? 'GitHub Actions Ubuntu CI' : 'Local Workspace / Node.js', 'Details': 'React 19 + Express 5 + Firebase' },
-    { 'VerifyAI QA Dashboard': 'Total Execution Time', 'Value / Metric': `${totalDurationSec} seconds`, 'Details': 'Real Vitest execution metrics' },
+    { 'VerifyAI QA Dashboard': 'Project Name', 'Value / Metric': 'VerifyAI', 'Details': 'Multilingual Text & Image Fact-Checking Platform' },
+    { 'VerifyAI QA Dashboard': 'Generated Timestamp', 'Value / Metric': generatedIso, 'Details': `Node.js ${process.version} / TypeScript / Vitest` },
+    { 'VerifyAI QA Dashboard': 'Target Environment', 'Value / Metric': process.env.CI ? `GitHub Actions Ubuntu CI (${process.version})` : `Local Node.js (${process.version})`, 'Details': 'React 19 + Express 5 + Firebase / Expo' },
+    { 'VerifyAI QA Dashboard': 'Total Execution Time', 'Value / Metric': `${totalDurationSec} seconds`, 'Details': 'Reconciled Vitest JSON execution output' },
     { 'VerifyAI QA Dashboard': '', 'Value / Metric': '', 'Details': '' },
-    { 'VerifyAI QA Dashboard': 'FIVE TESTING CATEGORIES (300 EACH)', 'Value / Metric': 'PASSED / TOTAL', 'Details': 'BREAKDOWN (PASSED | FAILED | SKIPPED | NOT RUN)' },
-    { 'VerifyAI QA Dashboard': `1. ${CATEGORY_SHEETS.API}`, 'Value / Metric': `${apiMetrics.passed}/${apiMetrics.total} (${apiMetrics.passPct})`, 'Details': `Passed: ${apiMetrics.passed} | Failed: ${apiMetrics.failed} | Skipped: ${apiMetrics.skipped} | Not Run: ${apiMetrics.notRun}` },
-    { 'VerifyAI QA Dashboard': `2. ${CATEGORY_SHEETS.EVIDENCE}`, 'Value / Metric': `${evidenceMetrics.passed}/${evidenceMetrics.total} (${evidenceMetrics.passPct})`, 'Details': `Passed: ${evidenceMetrics.passed} | Failed: ${evidenceMetrics.failed} | Skipped: ${evidenceMetrics.skipped} | Not Run: ${evidenceMetrics.notRun}` },
-    { 'VerifyAI QA Dashboard': `3. ${CATEGORY_SHEETS.SECURITY}`, 'Value / Metric': `${securityMetrics.passed}/${securityMetrics.total} (${securityMetrics.passPct})`, 'Details': `Passed: ${securityMetrics.passed} | Failed: ${securityMetrics.failed} | Skipped: ${securityMetrics.skipped} | Not Run: ${securityMetrics.notRun}` },
-    { 'VerifyAI QA Dashboard': `4. ${CATEGORY_SHEETS.LOAD}`, 'Value / Metric': `${loadMetrics.passed}/${loadMetrics.total} (${loadMetrics.passPct})`, 'Details': `Passed: ${loadMetrics.passed} | Failed: ${loadMetrics.failed} | Skipped: ${loadMetrics.skipped} | Not Run: ${loadMetrics.notRun}` },
-    { 'VerifyAI QA Dashboard': `5. ${CATEGORY_SHEETS.UI}`, 'Value / Metric': `${uiMetrics.passed}/${uiMetrics.total} (${uiMetrics.passPct})`, 'Details': `Passed: ${uiMetrics.passed} | Failed: ${uiMetrics.failed} | Skipped: ${uiMetrics.skipped} | Not Run: ${uiMetrics.notRun} (150 Web + 150 Mobile)` },
+    { 'VerifyAI QA Dashboard': 'FIVE TESTING CATEGORIES (TARGET: 300 EACH)', 'Value / Metric': 'PASSED / ACTUAL (PASS %)', 'Details': 'BREAKDOWN (TARGET | SHORTFALL | PASSED | FAILED | SKIPPED | NOT RUN)' },
+    { 'VerifyAI QA Dashboard': `1. ${CATEGORY_SHEETS.API}`, 'Value / Metric': `${apiMetrics.passed}/${apiMetrics.total} (${apiMetrics.passPct})`, 'Details': `Target: 300 | Shortfall: ${apiMetrics.shortfall} | Passed: ${apiMetrics.passed} | Failed: ${apiMetrics.failed} | Skipped: ${apiMetrics.skipped} | Not Run: ${apiMetrics.notRun}` },
+    { 'VerifyAI QA Dashboard': `2. ${CATEGORY_SHEETS.EVIDENCE}`, 'Value / Metric': `${evidenceMetrics.passed}/${evidenceMetrics.total} (${evidenceMetrics.passPct})`, 'Details': `Target: 300 | Shortfall: ${evidenceMetrics.shortfall} | Passed: ${evidenceMetrics.passed} | Failed: ${evidenceMetrics.failed} | Skipped: ${evidenceMetrics.skipped} | Not Run: ${evidenceMetrics.notRun}` },
+    { 'VerifyAI QA Dashboard': `3. ${CATEGORY_SHEETS.SECURITY}`, 'Value / Metric': `${securityMetrics.passed}/${securityMetrics.total} (${securityMetrics.passPct})`, 'Details': `Target: 300 | Shortfall: ${securityMetrics.shortfall} | Passed: ${securityMetrics.passed} | Failed: ${securityMetrics.failed} | Skipped: ${securityMetrics.skipped} | Not Run: ${securityMetrics.notRun}` },
+    { 'VerifyAI QA Dashboard': `4. ${CATEGORY_SHEETS.LOAD}`, 'Value / Metric': `${loadMetrics.passed}/${loadMetrics.total} (${loadMetrics.passPct})`, 'Details': `Target: 300 | Shortfall: ${loadMetrics.shortfall} | Passed: ${loadMetrics.passed} | Failed: ${loadMetrics.failed} | Skipped: ${loadMetrics.skipped} | Not Run: ${loadMetrics.notRun}` },
+    { 'VerifyAI QA Dashboard': `5. ${CATEGORY_SHEETS.UI}`, 'Value / Metric': `${uiMetrics.passed}/${uiMetrics.total} (${uiMetrics.passPct})`, 'Details': `Target: 300 | Shortfall: ${uiMetrics.shortfall} | Passed: ${uiMetrics.passed} | Failed: ${uiMetrics.failed} | Skipped: ${uiMetrics.skipped} | Not Run: ${uiMetrics.notRun} (${webAllMetrics.total} Web + ${mobileAllMetrics.total} Mobile)` },
+    { 'VerifyAI QA Dashboard': '', 'Value / Metric': '', 'Details': '' },
+    { 'VerifyAI QA Dashboard': 'EXECUTION LAYER BREAKDOWN', 'Value / Metric': 'PASSED / TOTAL', 'Details': 'LAYER DETAILS' },
+    ...layerSummaries.map((l) => ({
+      'VerifyAI QA Dashboard': `Layer: ${l.layer}`,
+      'Value / Metric': `${l.passed}/${l.total}`,
+      'Details': `Passed: ${l.passed} | Failed: ${l.failed} | Skipped: ${l.skipped} | Not Run: ${l.notRun}`,
+    })),
     { 'VerifyAI QA Dashboard': '', 'Value / Metric': '', 'Details': '' },
     { 'VerifyAI QA Dashboard': 'OVERALL EXECUTION TOTALS', 'Value / Metric': 'METRIC', 'Details': 'NOTES' },
-    { 'VerifyAI QA Dashboard': 'TOTAL TEST CASES', 'Value / Metric': `${totalAll}`, 'Details': 'Target: 1,500 (5 categories x 300)' },
+    { 'VerifyAI QA Dashboard': 'TOTAL TEST CASES', 'Value / Metric': `${totalAll}`, 'Details': `Target Benchmark: ${TARGET_TOTAL} | Combined Category Shortfall: ${totalShortfall}` },
     { 'VerifyAI QA Dashboard': 'TOTAL PASSED', 'Value / Metric': totalPassed, 'Details': overallPassPct },
     { 'VerifyAI QA Dashboard': 'TOTAL FAILED', 'Value / Metric': totalFailed, 'Details': totalFailed === 0 ? 'Zero failures' : 'See Failed tests' },
-    { 'VerifyAI QA Dashboard': 'TOTAL SKIPPED', 'Value / Metric': totalSkipped, 'Details': totalSkipped === 0 ? 'Zero skipped' : 'External network/service unavailable' },
-    { 'VerifyAI QA Dashboard': 'TOTAL NOT RUN', 'Value / Metric': totalNotRun, 'Details': totalNotRun === 0 ? 'All cases executed' : 'Pending / unexecuted' },
+    { 'VerifyAI QA Dashboard': 'TOTAL SKIPPED', 'Value / Metric': totalSkipped, 'Details': totalSkipped === 0 ? 'Zero skipped' : 'Selenium/Appium server unavailable or external live network skipped' },
+    { 'VerifyAI QA Dashboard': 'TOTAL NOT RUN', 'Value / Metric': totalNotRun, 'Details': totalNotRun === 0 ? 'All non-skipped cases executed' : 'Pending / unexecuted' },
     { 'VerifyAI QA Dashboard': 'OVERALL VERDICT', 'Value / Metric': overallVerdict, 'Details': `Build validation: ${buildMetrics.passed}/${buildMetrics.total}` },
   ];
 
   const categoryColumnWidths = [
-    { wch: 16 }, // Test ID
-    { wch: 48 }, // Test Name
-    { wch: 32 }, // Category
-    { wch: 52 }, // Objective
-    { wch: 38 }, // Input / Test Data
-    { wch: 46 }, // Expected Result
-    { wch: 48 }, // Actual Result
-    { wch: 16 }, // Execution Status
-    { wch: 14 }, // Execution Time
-    { wch: 24 }, // Execution Timestamp
-    { wch: 36 }, // Error/Failure Message
-    { wch: 52 }, // Scenario
-    { wch: 14 }, // Status
-    { wch: 10 }, // PASS/FAIL
-    { wch: 30 }, // Test Suite
+    { wch: 16 },
+    { wch: 48 },
+    { wch: 32 },
+    { wch: 30 },
+    { wch: 54 },
+    { wch: 38 },
+    { wch: 46 },
+    { wch: 52 },
+    { wch: 16 },
+    { wch: 14 },
+    { wch: 24 },
+    { wch: 40 },
+    { wch: 52 },
+    { wch: 14 },
+    { wch: 10 },
+    { wch: 30 },
   ];
 
   const buildMasterWorkbook = (titleLabel: string) => {
     const wb = XLSX.utils.book_new();
     const dashRows = [
-      { 'VerifyAI QA Dashboard': 'Report Title', 'Value / Metric': titleLabel, 'Details': 'VerifyAI Automated Testing System' },
+      { 'VerifyAI QA Dashboard': 'Report Title', 'Value / Metric': titleLabel, 'Details': 'VerifyAI Honest Automated Testing System' },
       ...summaryRows,
     ];
     const summarySheet = XLSX.utils.json_to_sheet(dashRows);
-    summarySheet['!cols'] = [{ wch: 42 }, { wch: 36 }, { wch: 68 }];
+    summarySheet['!cols'] = [{ wch: 44 }, { wch: 38 }, { wch: 74 }];
     XLSX.utils.book_append_sheet(wb, summarySheet, 'Summary');
 
     const appendCategorySheet = (sheetName: string, rows: FormattedTestCase[]) => {
@@ -571,20 +603,19 @@ async function runTestsAndGenerateReport() {
     return wb;
   };
 
-  // Write VerifyAI_Test_Cases.xlsx and VerifyAI_Test_Report.xlsx
-  const casesWb = buildMasterWorkbook('VerifyAI Master Test Cases Catalog (1,500 Cases)');
+  const casesWb = buildMasterWorkbook(`VerifyAI Test Cases Catalog (${totalAll} Cases)`);
   XLSX.writeFile(casesWb, testCasesExcelPath);
   XLSX.writeFile(casesWb, publicTestCasesExcelPath);
 
-  const reportWb = buildMasterWorkbook('VerifyAI Automated QA Test Execution Report (1,500 Cases)');
+  const reportWb = buildMasterWorkbook(`VerifyAI Automated QA Test Execution Report (${totalAll} Cases)`);
   XLSX.writeFile(reportWb, testReportExcelPath);
   XLSX.writeFile(reportWb, publicTestReportExcelPath);
 
-  // Write PDF Reports (VerifyAI_Test_Cases.pdf and VerifyAI_Test_Report.pdf)
   const toPdfRow = (t: FormattedTestCase): PdfTestCaseRow => ({
     id: t['Test ID'],
     name: t['Test Name'],
     category: t['Category'],
+    executionLayer: t['Execution Layer'],
     objective: t['Objective'],
     inputData: t['Input / Test Data'],
     expectedResult: t['Expected Result'],
@@ -595,11 +626,11 @@ async function runTestsAndGenerateReport() {
   });
 
   const pdfCategories: PdfCategorySummary[] = [
-    { name: CATEGORY_SHEETS.API, total: apiMetrics.total, passed: apiMetrics.passed, failed: apiMetrics.failed, skipped: apiMetrics.skipped, notRun: apiMetrics.notRun, passRate: apiMetrics.passPct },
-    { name: CATEGORY_SHEETS.EVIDENCE, total: evidenceMetrics.total, passed: evidenceMetrics.passed, failed: evidenceMetrics.failed, skipped: evidenceMetrics.skipped, notRun: evidenceMetrics.notRun, passRate: evidenceMetrics.passPct },
-    { name: CATEGORY_SHEETS.SECURITY, total: securityMetrics.total, passed: securityMetrics.passed, failed: securityMetrics.failed, skipped: securityMetrics.skipped, notRun: securityMetrics.notRun, passRate: securityMetrics.passPct },
-    { name: CATEGORY_SHEETS.LOAD, total: loadMetrics.total, passed: loadMetrics.passed, failed: loadMetrics.failed, skipped: loadMetrics.skipped, notRun: loadMetrics.notRun, passRate: loadMetrics.passPct },
-    { name: CATEGORY_SHEETS.UI, total: uiMetrics.total, passed: uiMetrics.passed, failed: uiMetrics.failed, skipped: uiMetrics.skipped, notRun: uiMetrics.notRun, passRate: uiMetrics.passPct },
+    { name: CATEGORY_SHEETS.API, target: TARGET_PER_CATEGORY, total: apiMetrics.total, shortfall: apiMetrics.shortfall, passed: apiMetrics.passed, failed: apiMetrics.failed, skipped: apiMetrics.skipped, notRun: apiMetrics.notRun, passRate: apiMetrics.passPct },
+    { name: CATEGORY_SHEETS.EVIDENCE, target: TARGET_PER_CATEGORY, total: evidenceMetrics.total, shortfall: evidenceMetrics.shortfall, passed: evidenceMetrics.passed, failed: evidenceMetrics.failed, skipped: evidenceMetrics.skipped, notRun: evidenceMetrics.notRun, passRate: evidenceMetrics.passPct },
+    { name: CATEGORY_SHEETS.SECURITY, target: TARGET_PER_CATEGORY, total: securityMetrics.total, shortfall: securityMetrics.shortfall, passed: securityMetrics.passed, failed: securityMetrics.failed, skipped: securityMetrics.skipped, notRun: securityMetrics.notRun, passRate: securityMetrics.passPct },
+    { name: CATEGORY_SHEETS.LOAD, target: TARGET_PER_CATEGORY, total: loadMetrics.total, shortfall: loadMetrics.shortfall, passed: loadMetrics.passed, failed: loadMetrics.failed, skipped: loadMetrics.skipped, notRun: loadMetrics.notRun, passRate: loadMetrics.passPct },
+    { name: CATEGORY_SHEETS.UI, target: TARGET_PER_CATEGORY, total: uiMetrics.total, shortfall: uiMetrics.shortfall, passed: uiMetrics.passed, failed: uiMetrics.failed, skipped: uiMetrics.skipped, notRun: uiMetrics.notRun, passRate: uiMetrics.passPct },
   ];
 
   const casesByCategory: Record<string, PdfTestCaseRow[]> = {
@@ -613,9 +644,12 @@ async function runTestsAndGenerateReport() {
   const basePdfInput = {
     projectName: 'VerifyAI',
     generatedAt: generatedIso,
-    environment: process.env.CI ? 'GitHub Actions Ubuntu CI (Node.js 20)' : 'Local Node.js Environment',
+    environment: process.env.CI
+      ? `GitHub Actions Ubuntu CI (Node.js ${process.version})`
+      : `Local Node.js Environment (${process.version})`,
     durationSec: totalDurationSec,
     total: totalAll,
+    targetTotal: TARGET_TOTAL,
     passed: totalPassed,
     failed: totalFailed,
     skipped: totalSkipped,
@@ -623,6 +657,7 @@ async function runTestsAndGenerateReport() {
     passRate: overallPassPct,
     overallVerdict,
     categories: pdfCategories,
+    layers: layerSummaries,
     casesByCategory,
   };
 
@@ -636,7 +671,6 @@ async function runTestsAndGenerateReport() {
     [testReportPdfPath, publicTestReportPdfPath]
   );
 
-  // Also preserve individual suite Excel workbooks for suite artifact folders
   const createSuiteWorkbook = (
     filename: string,
     suiteTitle: string,
@@ -646,6 +680,13 @@ async function runTestsAndGenerateReport() {
     artifactDirName?: string
   ) => {
     const suiteWb = XLSX.utils.book_new();
+    const auditStatus =
+      metrics.failed > 0
+        ? 'FAILED'
+        : metrics.skipped > 0 || metrics.notRun > 0
+          ? 'PASSED WITH SKIPS'
+          : 'VERIFIED PASS';
+
     const summaryData = [
       { 'VerifyAI Suite Audit Summary': 'Suite Name', 'Value / Metric': suiteTitle },
       { 'VerifyAI Suite Audit Summary': 'Category', 'Value / Metric': suiteCategory },
@@ -655,7 +696,7 @@ async function runTestsAndGenerateReport() {
       { 'VerifyAI Suite Audit Summary': 'Skipped Tests', 'Value / Metric': metrics.skipped },
       { 'VerifyAI Suite Audit Summary': 'Not Run Tests', 'Value / Metric': metrics.notRun },
       { 'VerifyAI Suite Audit Summary': 'Pass Percentage', 'Value / Metric': metrics.passPct },
-      { 'VerifyAI Suite Audit Summary': 'Audit Status', 'Value / Metric': metrics.failed === 0 ? 'VERIFIED PASS' : 'FAILED' },
+      { 'VerifyAI Suite Audit Summary': 'Audit Status', 'Value / Metric': auditStatus },
       { 'VerifyAI Suite Audit Summary': 'Generated Timestamp', 'Value / Metric': generatedIso },
     ];
     const summarySheet = XLSX.utils.json_to_sheet(summaryData);
@@ -676,8 +717,8 @@ async function runTestsAndGenerateReport() {
     }
   };
 
-  createSuiteWorkbook('selenium-report.xlsx', 'Selenium Web E2E & Component Test Suite', 'Web UI Testing', allWebTests, webAllMetrics, 'selenium-report');
-  createSuiteWorkbook('appium-report.xlsx', 'Appium Mobile Native & Expo Test Suite', 'Mobile UI Testing', allMobileTests, mobileAllMetrics, 'appium-report');
+  createSuiteWorkbook('selenium-report.xlsx', 'Web UI Component & Selenium E2E Suite', 'Web UI Testing', allWebTests, webAllMetrics, 'selenium-report');
+  createSuiteWorkbook('appium-report.xlsx', 'Mobile UI Component, Expo Config & Appium E2E Suite', 'Mobile UI Testing', allMobileTests, mobileAllMetrics, 'appium-report');
   createSuiteWorkbook('load-report.xlsx', 'High-Concurrency Performance & Load Stress Test Suite', CATEGORY_SHEETS.LOAD, loadTests, loadMetrics, 'load-report');
   createSuiteWorkbook('security-report.xlsx', 'Zero-Trust Security & Vulnerability Assessment Test Suite', CATEGORY_SHEETS.SECURITY, securityTests, securityMetrics, 'security-report');
   createSuiteWorkbook('web-build-report.xlsx', 'Web Build & Production Bundle Verification Suite', 'Build & Asset Validation', buildTests, buildMetrics);
@@ -686,7 +727,6 @@ async function runTestsAndGenerateReport() {
     fs.unlinkSync(rawResultsPath);
   }
 
-  // Persist machine-readable execution summary for CI summary & status verification
   const summaryJsonPath = path.join(reportsDir, 'test-summary.json');
   fs.writeFileSync(
     summaryJsonPath,
@@ -695,7 +735,9 @@ async function runTestsAndGenerateReport() {
         projectName: 'VerifyAI',
         generatedAt: generatedIso,
         durationSec: totalDurationSec,
+        targetTotal: TARGET_TOTAL,
         total: totalAll,
+        shortfall: totalShortfall,
         passed: totalPassed,
         failed: totalFailed,
         skipped: totalSkipped,
@@ -703,6 +745,7 @@ async function runTestsAndGenerateReport() {
         passRate: overallPassPct,
         overallVerdict,
         categories: pdfCategories,
+        layers: layerSummaries,
         reports: [
           'reports/VerifyAI_Test_Cases.xlsx',
           'reports/VerifyAI_Test_Report.xlsx',
@@ -717,22 +760,23 @@ async function runTestsAndGenerateReport() {
   );
 
   console.log('\n====================================================');
-  console.log('VERIFYAI 5-CATEGORY TEST EXECUTION SUMMARY');
+  console.log('VERIFYAI 5-CATEGORY TEST EXECUTION SUMMARY (HONEST TOTALS)');
   console.log('====================================================');
-  console.log(`1. ${CATEGORY_SHEETS.API.padEnd(30)}: ${apiMetrics.passed}/${apiMetrics.total} (Failed: ${apiMetrics.failed}, Skipped: ${apiMetrics.skipped}, Not Run: ${apiMetrics.notRun})`);
-  console.log(`2. ${CATEGORY_SHEETS.EVIDENCE.padEnd(30)}: ${evidenceMetrics.passed}/${evidenceMetrics.total} (Failed: ${evidenceMetrics.failed}, Skipped: ${evidenceMetrics.skipped}, Not Run: ${evidenceMetrics.notRun})`);
-  console.log(`3. ${CATEGORY_SHEETS.SECURITY.padEnd(30)}: ${securityMetrics.passed}/${securityMetrics.total} (Failed: ${securityMetrics.failed}, Skipped: ${securityMetrics.skipped}, Not Run: ${securityMetrics.notRun})`);
-  console.log(`4. ${CATEGORY_SHEETS.LOAD.padEnd(30)}: ${loadMetrics.passed}/${loadMetrics.total} (Failed: ${loadMetrics.failed}, Skipped: ${loadMetrics.skipped}, Not Run: ${loadMetrics.notRun})`);
-  console.log(`5. ${CATEGORY_SHEETS.UI.padEnd(30)}: ${uiMetrics.passed}/${uiMetrics.total} (Failed: ${uiMetrics.failed}, Skipped: ${uiMetrics.skipped}, Not Run: ${uiMetrics.notRun})`);
+  for (const c of pdfCategories) {
+    console.log(
+      `${c.name.padEnd(32)}: ${c.passed}/${c.total} (Target: ${c.target}, Shortfall: ${c.shortfall}, Failed: ${c.failed}, Skipped: ${c.skipped}, Not Run: ${c.notRun})`
+    );
+  }
   console.log('----------------------------------------------------');
   console.log(`TOTAL TEST CASES : ${totalAll} (Passed: ${totalPassed}, Failed: ${totalFailed}, Skipped: ${totalSkipped}, Not Run: ${totalNotRun})`);
   console.log(`PASS RATE        : ${overallPassPct}`);
+  console.log(`OVERALL VERDICT  : ${overallVerdict}`);
   console.log(`EXCEL REPORTS    : ${testCasesExcelPath}, ${testReportExcelPath}`);
   console.log(`PDF REPORTS      : ${testCasesPdfPath}, ${testReportPdfPath}`);
   console.log('====================================================\n');
 
-  if (totalAll !== 1500) {
-    console.error(`Error: Expected exactly 1500 test cases across 5 categories, found ${totalAll}`);
+  if (totalAll === 0) {
+    console.error('Error: Zero test cases collected across all categories.');
     process.exit(1);
   }
 

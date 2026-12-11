@@ -60,8 +60,8 @@ export const HistoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
           const parsed = JSON.parse(local);
           setHistory(parsed);
           const total = parsed.length;
-          const real = parsed.filter((s: any) => s.verdict === 'REAL').length;
-          const fake = parsed.filter((s: any) => s.verdict === 'FAKE').length;
+          const real = parsed.filter((s: any) => s.verdict === 'REAL' || s.verdict === 'TRUE').length;
+          const fake = parsed.filter((s: any) => s.verdict === 'FAKE' || s.verdict === 'FALSE').length;
           setStats({
             totalScans: total,
             realCount: real,
@@ -82,10 +82,11 @@ export const HistoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const addScan = (record: VerificationResult) => {
     setHistory(prev => [record, ...prev]);
     setStats(prev => {
-      const isReal = record.verdict === 'REAL';
+      const isReal = record.verdict === 'REAL' || record.verdict === 'TRUE';
+      const isFalse = record.verdict === 'FAKE' || record.verdict === 'FALSE';
       const newTotal = prev.totalScans + 1;
       const newReal = prev.realCount + (isReal ? 1 : 0);
-      const newFake = prev.fakeCount + (isReal ? 0 : 1);
+      const newFake = prev.fakeCount + (isFalse ? 1 : 0);
       const newTrust = Math.round(90 + (newFake / Math.max(1, newTotal)) * 8);
       return {
         totalScans: newTotal,

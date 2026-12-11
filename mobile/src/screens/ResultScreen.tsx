@@ -32,13 +32,16 @@ export const ResultScreen: React.FC<{ navigation: any; route: any }> = ({ naviga
 
   const handleShare = async () => {
     try {
+      const scoreSuffix = typeof result.score === 'number' ? ` (${result.score}/100)` : '';
       await Share.share({
-        message: `[VerifyAI Result] Verdict: ${result.verdict} (${result.score}/100)\nClaim: ${result.preview}\nExplanation: ${result.explanation}`,
+        message: `[VerifyAI Result] Verdict: ${result.verdictLabel || result.verdict}${scoreSuffix}\nClaim: ${result.preview}\nExplanation: ${result.explanation}`,
       });
     } catch {
       // ignore
     }
   };
+
+  const isTrueVerdict = result.verdict === 'TRUE' || result.verdict === 'REAL';
 
   return (
     <SafeAreaView style={styles.safeArea}>
@@ -63,18 +66,26 @@ export const ResultScreen: React.FC<{ navigation: any; route: any }> = ({ naviga
         <View style={styles.card}>
           <View style={styles.cardHeaderRow}>
             <Ionicons
-              name={result.verdict === 'REAL' ? 'checkmark-circle' : 'alert-circle'}
+              name={isTrueVerdict ? 'checkmark-circle' : 'alert-circle'}
               size={18}
-              color={result.verdict === 'REAL' ? '#10b981' : '#f43f5e'}
+              color={isTrueVerdict ? '#10b981' : result.verdict === 'UNVERIFIED' ? '#94a3b8' : '#f43f5e'}
             />
-            <Text style={styles.cardHeaderTitle}>Forensic Reasoning</Text>
+            <Text style={styles.cardHeaderTitle}>Verification Summary</Text>
           </View>
+
+          {result.imageAuthenticityLabel && (
+            <Text style={styles.metaTime}>{result.imageAuthenticityLabel}</Text>
+          )}
 
           <Text style={styles.reasonText}>{result.explanation}</Text>
 
           <View style={styles.metaRow}>
             <Text style={styles.metaTime}>{result.formattedDate}</Text>
-            <Text style={styles.metaConf}>AI Confidence: {result.confidence}%</Text>
+            {typeof result.confidence === 'number' ? (
+              <Text style={styles.metaConf}>Confidence: {result.confidence}%</Text>
+            ) : (
+              <Text style={styles.metaTime}>{result.verdictLabel || result.verdict}</Text>
+            )}
           </View>
         </View>
 

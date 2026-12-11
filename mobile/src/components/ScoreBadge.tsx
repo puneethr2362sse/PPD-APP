@@ -4,9 +4,86 @@ import { Ionicons } from '@expo/vector-icons';
 import { VerificationVerdict } from '../types';
 
 interface ScoreBadgeProps {
-  score: 0 | 100 | number;
-  verdict: VerificationVerdict;
+  score?: number;
+  verdict?: VerificationVerdict;
   size?: 'sm' | 'md' | 'lg';
+}
+
+function resolveVerdictAppearance(verdict?: VerificationVerdict, score?: number) {
+  const isTrue = verdict === 'TRUE' || verdict === 'REAL';
+  const isFalse = verdict === 'FALSE' || verdict === 'FAKE';
+  const isPartly = verdict === 'PARTLY_TRUE';
+  const isMisleading = verdict === 'MISLEADING';
+  const hasScore = typeof score === 'number' && !isNaN(score);
+
+  if (isTrue) {
+    return {
+      shortLabel: 'TRUE',
+      fullLabel: 'TRUE / SUPPORTED',
+      color: '#10b981',
+      textColor: '#34d399',
+      bgTint: 'rgba(16, 185, 129, 0.15)',
+      borderTint: 'rgba(16, 185, 129, 0.35)',
+      iconSm: 'checkmark-circle' as const,
+      iconLg: 'shield-checkmark' as const,
+      subtext: 'Evidence aligned with retrieved sources.',
+      hasScore,
+    };
+  }
+  if (isFalse) {
+    return {
+      shortLabel: 'FALSE',
+      fullLabel: 'FALSE / CONTRADICTED',
+      color: '#f43f5e',
+      textColor: '#fb7185',
+      bgTint: 'rgba(244, 63, 94, 0.15)',
+      borderTint: 'rgba(244, 63, 94, 0.35)',
+      iconSm: 'close-circle' as const,
+      iconLg: 'alert-circle' as const,
+      subtext: 'Contradicted by retrieved fact-check or reporting.',
+      hasScore,
+    };
+  }
+  if (isPartly) {
+    return {
+      shortLabel: 'PARTLY TRUE',
+      fullLabel: 'PARTLY TRUE',
+      color: '#f59e0b',
+      textColor: '#fcd34d',
+      bgTint: 'rgba(245, 158, 11, 0.15)',
+      borderTint: 'rgba(245, 158, 11, 0.35)',
+      iconSm: 'alert-circle' as const,
+      iconLg: 'alert-circle' as const,
+      subtext: 'Mixed findings across evaluated claims.',
+      hasScore,
+    };
+  }
+  if (isMisleading) {
+    return {
+      shortLabel: 'MISLEADING',
+      fullLabel: 'MISLEADING / OUT OF CONTEXT',
+      color: '#f97316',
+      textColor: '#fdba74',
+      bgTint: 'rgba(249, 115, 22, 0.15)',
+      borderTint: 'rgba(249, 115, 22, 0.35)',
+      iconSm: 'warning' as const,
+      iconLg: 'warning' as const,
+      subtext: 'Fact and presentation context diverge.',
+      hasScore,
+    };
+  }
+  return {
+    shortLabel: 'UNVERIFIED',
+    fullLabel: 'UNVERIFIED / INSUFFICIENT EVIDENCE',
+    color: '#94a3b8',
+    textColor: '#cbd5e1',
+    bgTint: 'rgba(148, 163, 184, 0.14)',
+    borderTint: 'rgba(148, 163, 184, 0.3)',
+    iconSm: 'help-circle' as const,
+    iconLg: 'help-circle' as const,
+    subtext: 'Insufficient verified evidence retrieved to confirm or refute.',
+    hasScore,
+  };
 }
 
 export const ScoreBadge: React.FC<ScoreBadgeProps> = ({
@@ -14,28 +91,19 @@ export const ScoreBadge: React.FC<ScoreBadgeProps> = ({
   verdict,
   size = 'md',
 }) => {
-  const isReal = verdict === 'REAL' || score >= 50;
+  const ui = resolveVerdictAppearance(verdict, score);
 
   if (size === 'sm') {
     return (
       <View
         style={[
           styles.badgeSm,
-          isReal ? styles.badgeSmReal : styles.badgeSmFake,
+          { backgroundColor: ui.bgTint, borderColor: ui.borderTint },
         ]}
       >
-        <Ionicons
-          name={isReal ? 'checkmark-circle' : 'close-circle'}
-          size={12}
-          color={isReal ? '#10b981' : '#f43f5e'}
-        />
-        <Text
-          style={[
-            styles.badgeSmText,
-            { color: isReal ? '#34d399' : '#fb7185' },
-          ]}
-        >
-          {isReal ? '100/100 REAL' : '0/100 FAKE'}
+        <Ionicons name={ui.iconSm} size={12} color={ui.color} />
+        <Text style={[styles.badgeSmText, { color: ui.textColor }]}>
+          {ui.hasScore ? `${score}/100 ${ui.shortLabel}` : ui.shortLabel}
         </Text>
       </View>
     );
@@ -46,27 +114,20 @@ export const ScoreBadge: React.FC<ScoreBadgeProps> = ({
       <View
         style={[
           styles.badgeMd,
-          isReal ? styles.badgeMdReal : styles.badgeMdFake,
+          { backgroundColor: ui.bgTint, borderColor: ui.borderTint },
         ]}
       >
-        <View
-          style={[
-            styles.iconBoxMd,
-            { backgroundColor: isReal ? 'rgba(16, 185, 129, 0.2)' : 'rgba(244, 63, 94, 0.2)' },
-          ]}
-        >
-          <Ionicons
-            name={isReal ? 'shield-checkmark' : 'shield'}
-            size={22}
-            color={isReal ? '#10b981' : '#f43f5e'}
-          />
+        <View style={[styles.iconBoxMd, { backgroundColor: ui.bgTint }]}>
+          <Ionicons name={ui.iconLg} size={22} color={ui.color} />
         </View>
         <View style={styles.badgeMdContent}>
-          <Text style={[styles.scoreTextMd, { color: isReal ? '#10b981' : '#f43f5e' }]}>
-            {isReal ? '100/100' : '0/100'}
-          </Text>
-          <Text style={[styles.verdictTextMd, { color: isReal ? '#34d399' : '#fb7185' }]}>
-            {isReal ? 'VERIFIED REAL' : 'DETECTED FAKE'}
+          {ui.hasScore && (
+            <Text style={[styles.scoreTextMd, { color: ui.color }]}>
+              {score}/100
+            </Text>
+          )}
+          <Text style={[styles.verdictTextMd, { color: ui.textColor }]}>
+            {ui.fullLabel}
           </Text>
         </View>
       </View>
@@ -78,34 +139,25 @@ export const ScoreBadge: React.FC<ScoreBadgeProps> = ({
     <View
       style={[
         styles.heroCard,
-        isReal ? styles.heroCardReal : styles.heroCardFake,
+        { backgroundColor: ui.bgTint, borderColor: ui.borderTint },
       ]}
     >
-      <View
-        style={[
-          styles.heroIconBox,
-          { backgroundColor: isReal ? 'rgba(16, 185, 129, 0.2)' : 'rgba(244, 63, 94, 0.2)' },
-        ]}
-      >
-        <Ionicons
-          name={isReal ? 'shield-checkmark' : 'alert-circle'}
-          size={42}
-          color={isReal ? '#10b981' : '#f43f5e'}
-        />
+      <View style={[styles.heroIconBox, { backgroundColor: ui.bgTint }]}>
+        <Ionicons name={ui.iconLg} size={42} color={ui.color} />
       </View>
 
-      <Text style={[styles.heroScore, { color: isReal ? '#10b981' : '#f43f5e' }]}>
-        {isReal ? '100/100' : '0/100'}
-      </Text>
+      {ui.hasScore && (
+        <Text style={[styles.heroScore, { color: ui.color }]}>
+          {score}/100
+        </Text>
+      )}
 
-      <Text style={[styles.heroVerdict, { color: isReal ? '#34d399' : '#fb7185' }]}>
-        {isReal ? 'REAL CONTENT' : 'FAKE CONTENT'}
+      <Text style={[styles.heroVerdict, { color: ui.textColor }]}>
+        {ui.fullLabel}
       </Text>
 
       <Text style={styles.heroSubtext}>
-        {isReal
-          ? 'Neural models verified claim veracity across authenticated registries.'
-          : 'Forensic classifiers detected critical fabrication and disinformation.'}
+        {ui.subtext}
       </Text>
     </View>
   );

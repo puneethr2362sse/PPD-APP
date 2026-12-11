@@ -1,7 +1,7 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { User, OTPState } from '../types';
-import { api } from '../services/api';
+import { api, clearMobileAuthToken, setMobileAuthToken } from '../services/api';
 
 const STORAGE_SESSION_KEY = 'verifyai_mobile_session';
 const STORAGE_OTP_KEY = 'verifyai_mobile_otp';
@@ -65,6 +65,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (res.success && res.user) {
         setCurrentUser(res.user);
         setPendingOTP(null);
+        await setMobileAuthToken(res.token);
         await AsyncStorage.setItem(STORAGE_SESSION_KEY, JSON.stringify(res.user));
         await AsyncStorage.removeItem(STORAGE_OTP_KEY);
         return { success: true, user: res.user };
@@ -90,6 +91,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (res.success && res.user) {
         setCurrentUser(res.user);
         setPendingOTP(null);
+        await setMobileAuthToken(res.token);
         await AsyncStorage.setItem(STORAGE_SESSION_KEY, JSON.stringify(res.user));
         await AsyncStorage.removeItem(STORAGE_OTP_KEY);
         return { success: true, user: res.user };
@@ -154,6 +156,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (res.success && res.user) {
         setCurrentUser(res.user);
         setPendingOTP(null);
+        await setMobileAuthToken(res.token);
         await AsyncStorage.setItem(STORAGE_SESSION_KEY, JSON.stringify(res.user));
         await AsyncStorage.removeItem(STORAGE_OTP_KEY);
         return { success: true, user: res.user };
@@ -184,6 +187,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const logout = async () => {
     setCurrentUser(null);
     setPendingOTP(null);
+    await clearMobileAuthToken();
     await AsyncStorage.removeItem(STORAGE_SESSION_KEY);
     await AsyncStorage.removeItem(STORAGE_OTP_KEY);
   };

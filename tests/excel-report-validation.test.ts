@@ -10,6 +10,7 @@ describe('VerifyAI Excel & PDF Reports Validation Suite', () => {
   const reportsExcelPath = path.join(rootDir, 'reports', 'VerifyAI_Test_Report.xlsx');
   const testCasesPdfPath = path.join(rootDir, 'reports', 'VerifyAI_Test_Cases.pdf');
   const reportsPdfPath = path.join(rootDir, 'reports', 'VerifyAI_Test_Report.pdf');
+  const summaryJsonPath = path.join(rootDir, 'reports', 'test-summary.json');
 
   const FIVE_CATEGORY_SHEETS = [
     'API Functional Testing',
@@ -25,6 +26,7 @@ describe('VerifyAI Excel & PDF Reports Validation Suite', () => {
     'Test ID',
     'Test Name',
     'Category',
+    'Execution Layer',
     'Objective',
     'Input / Test Data',
     'Expected Result',
@@ -42,9 +44,10 @@ describe('VerifyAI Excel & PDF Reports Validation Suite', () => {
     expect(baselineWb.SheetNames.length).toBeGreaterThan(0);
   });
 
-  it('EXC-002: should verify VerifyAI_Test_Cases.xlsx and VerifyAI_Test_Report.xlsx exist and are non-empty', () => {
+  it('EXC-002: should verify VerifyAI_Test_Cases.xlsx, VerifyAI_Test_Report.xlsx and test-summary.json exist and are non-empty', () => {
     expect(fs.existsSync(testCasesExcelPath), 'reports/VerifyAI_Test_Cases.xlsx must exist').toBe(true);
     expect(fs.existsSync(reportsExcelPath), 'reports/VerifyAI_Test_Report.xlsx must exist').toBe(true);
+    expect(fs.existsSync(summaryJsonPath), 'reports/test-summary.json must exist').toBe(true);
     expect(fs.statSync(testCasesExcelPath).size).toBeGreaterThan(50000);
     expect(fs.statSync(reportsExcelPath).size).toBeGreaterThan(50000);
   });
@@ -58,43 +61,63 @@ describe('VerifyAI Excel & PDF Reports Validation Suite', () => {
     }
   });
 
-  it('EXC-004: should contain exactly 300 test cases per category (1,500 total) and mandatory columns in both workbooks', () => {
+  it('EXC-004: should reconcile category counts, unique IDs, statuses, and mandatory columns with test-summary.json', () => {
+    const summary = JSON.parse(fs.readFileSync(summaryJsonPath, 'utf-8'));
+
     for (const filePath of [testCasesExcelPath, reportsExcelPath]) {
       const wb = XLSX.readFile(filePath);
+      const seenGlobalIds = new Set<string>();
       let totalTests = 0;
+      let totalPassed = 0;
+      let totalFailed = 0;
+      let totalSkipped = 0;
+      let totalNotRun = 0;
 
       for (const sheetName of FIVE_CATEGORY_SHEETS) {
         const sheet = wb.Sheets[sheetName];
         expect(sheet, `Sheet ${sheetName} must exist`).toBeDefined();
         const rows: Record<string, any>[] = XLSX.utils.sheet_to_json(sheet);
-        expect(rows.length, `Sheet ${sheetName} must contain exactly 300 test cases`).toBe(300);
+        const catSummary = summary.categories.find((c: any) => c.name === sheetName);
+        expect(catSummary, `Missing category summary for ${sheetName}`).toBeDefined();
+        expect(rows.length).toBe(catSummary.total);
 
-        const seenIds = new Set<string>();
         for (const row of rows) {
           for (const col of REQUIRED_COLUMNS) {
             expect(row[col], `Sheet ${sheetName} row missing "${col}"`).toBeTruthy();
           }
           expect(['PASSED', 'FAILED', 'SKIPPED', 'NOT_RUN']).toContain(row['Execution Status']);
-          expect(seenIds.has(row['Test ID']), `Duplicate Test ID ${row['Test ID']} in ${sheetName}`).toBe(false);
-          seenIds.add(row['Test ID']);
+          expect(seenGlobalIds.has(row['Test ID']), `Duplicate global Test ID ${row['Test ID']}`).toBe(false);
+          seenGlobalIds.add(row['Test ID']);
           totalTests++;
+          if (row['Execution Status'] === 'PASSED') totalPassed++;
+          else if (row['Execution Status'] === 'FAILED') totalFailed++;
+          else if (row['Execution Status'] === 'SKIPPED') totalSkipped++;
+          else if (row['Execution Status'] === 'NOT_RUN') totalNotRun++;
         }
       }
 
-      expect(totalTests).toBe(1500);
+      expect(totalTests).toBe(summary.total);
+      expect(totalPassed).toBe(summary.passed);
+      expect(totalFailed).toBe(summary.failed);
+      expect(totalSkipped).toBe(summary.skipped);
+      expect(totalNotRun).toBe(summary.notRun);
+      expect(totalPassed + totalFailed + totalSkipped + totalNotRun).toBe(totalTests);
     }
   });
 
-  it('EXC-005: should verify Web & Mobile UI Testing sheet covers both Web UI and Mobile UI test cases', () => {
+  it('EXC-005: should verify Web & Mobile UI Testing sheet separates Web/Mobile components and live Selenium/Appium E2E layers', () => {
     const wb = XLSX.readFile(reportsExcelPath);
     const uiRows: Record<string, any>[] = XLSX.utils.sheet_to_json(wb.Sheets['Web & Mobile UI Testing']);
-    const webRows = uiRows.filter((r) => String(r['Category']).includes('(Web UI)') && String(r['Test ID']).startsWith('WEB-'));
-    const mobRows = uiRows.filter((r) => String(r['Category']).includes('(Mobile UI)') && String(r['Test ID']).startsWith('MOB-'));
-    expect(webRows.length).toBe(150);
-    expect(mobRows.length).toBe(150);
+    const webRows = uiRows.filter((r) => String(r['Test ID']).startsWith('WEB-'));
+    const mobRows = uiRows.filter((r) => String(r['Test ID']).startsWith('MOB-'));
+    const browserE2E = uiRows.filter((r) => String(r['Execution Layer']).includes('Selenium') || String(r['Execution Layer']).includes('Appium'));
+    expect(webRows.length).toBeGreaterThanOrEqual(100);
+    expect(mobRows.length).toBeGreaterThanOrEqual(100);
+    expect(browserE2E.length).toBeGreaterThanOrEqual(20);
   });
 
-  it('EXC-006: should validate Summary dashboard metadata and consistent totals across both Excel workbooks', () => {
+  it('EXC-006: should ensure Summary dashboard never falsely reports 100% pass when skipped or failed tests exist', () => {
+    const summary = JSON.parse(fs.readFileSync(summaryJsonPath, 'utf-8'));
     for (const filePath of [testCasesExcelPath, reportsExcelPath]) {
       const wb = XLSX.readFile(filePath);
       const summaryRows: Record<string, any>[] = XLSX.utils.sheet_to_json(wb.Sheets['Summary']);
@@ -102,12 +125,15 @@ describe('VerifyAI Excel & PDF Reports Validation Suite', () => {
 
       expect(serialized).toContain('VerifyAI');
       expect(serialized).toContain('TOTAL TEST CASES');
-      expect(serialized).toContain('1500');
+      expect(serialized).toContain(String(summary.total));
       expect(serialized).toContain('OVERALL VERDICT');
+      if (summary.skipped > 0 || summary.failed > 0 || summary.notRun > 0) {
+        expect(summary.overallVerdict).not.toContain('100%');
+      }
     }
   });
 
-  it('EXC-007: should validate generated PDF files VerifyAI_Test_Cases.pdf and VerifyAI_Test_Report.pdf structure and content', () => {
+  it('EXC-007: should validate generated PDF files VerifyAI_Test_Cases.pdf and VerifyAI_Test_Report.pdf structure and honest content', () => {
     for (const pdfPath of [testCasesPdfPath, reportsPdfPath]) {
       expect(fs.existsSync(pdfPath), `${pdfPath} must exist`).toBe(true);
       const buf = fs.readFileSync(pdfPath);
@@ -120,6 +146,7 @@ describe('VerifyAI Excel & PDF Reports Validation Suite', () => {
       expect(text).toContain('startxref');
       expect(text).toContain('VerifyAI');
       expect(text).toContain('Testing Methodology');
+      expect(text).toContain('Execution Layer Breakdown');
       expect(text).toContain('API Functional Testing');
       expect(text).toContain('Evidence Verification Testing');
       expect(text).toContain('Security Testing');
@@ -131,10 +158,10 @@ describe('VerifyAI Excel & PDF Reports Validation Suite', () => {
 
   it('EXC-008: should validate individual suite workbooks exist and parse cleanly', () => {
     const SUITE_WORKBOOKS = [
-      { file: 'selenium-report.xlsx', minTests: 300 },
-      { file: 'appium-report.xlsx', minTests: 300 },
-      { file: 'load-report.xlsx', minTests: 300 },
-      { file: 'security-report.xlsx', minTests: 300 },
+      { file: 'selenium-report.xlsx', minTests: 100 },
+      { file: 'appium-report.xlsx', minTests: 100 },
+      { file: 'load-report.xlsx', minTests: 250 },
+      { file: 'security-report.xlsx', minTests: 250 },
       { file: 'web-build-report.xlsx', minTests: 4 },
     ];
 

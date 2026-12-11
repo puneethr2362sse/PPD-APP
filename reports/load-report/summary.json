@@ -4,12 +4,16 @@
   "total": 300,
   "passed": 300,
   "failed": 0,
+  "skipped": 0,
   "duration": "Completed",
-  "timestamp": "2026-12-11T04:13:53.643Z",
+  "timestamp": "2026-12-11T05:18:17.831Z",
   "categories": [
     {
-      "name": "High-Concurrency Performance & Load Stress Suite (300 Test Cases)",
-      "count": 300
+      "name": "VerifyAI High-Concurrency Performance & Load Stress Suite (300 Real Benchmarks)",
+      "count": 300,
+      "passed": 300,
+      "failed": 0,
+      "skipped": 0
     }
   ]
 }

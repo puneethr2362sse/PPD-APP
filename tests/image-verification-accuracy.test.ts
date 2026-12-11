@@ -3,6 +3,7 @@ import { imageVerifier } from '../server/services/imageVerifier.js';
 import { realtimeVerifier } from '../server/services/realtimeVerifier.js';
 import { geminiClient } from '../server/services/geminiClient.js';
 import {
+  evaluateImageTemporalContext,
   evaluateSourceRelevanceForImageClaim,
   prepareImageClaimsForVerification,
 } from '../server/services/imageClaimVerifier.js';
@@ -956,5 +957,470 @@ describe('VerifyAI Image Verification Accuracy Suite', () => {
     expect(res.verdict).toBe('MISLEADING');
     expect(res.explanation).toMatch(/October.*2024/i);
     expect(res.explanation).toMatch(/December 10, 2026/i);
+  });
+
+  // =========================================================================
+  // Audit Regression Cases (13 Core Image & Text Regressions)
+  // =========================================================================
+  describe('Audit Regression Cases (13 Core Image & Text Regressions)', () => {
+    it('REG-01: Genuine photograph with no factual claim sets NO_CLAIM_DETECTED and does not falsely mark inconclusive checks passed', async () => {
+      vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      imageDescription: 'Mountain lake photograph at sunrise.',
+                      overview: {
+                        visualSummary: 'Alpine lake surrounded by pine trees.',
+                        sceneType: 'PHOTOGRAPH',
+                        objectsAndSubjects: ['lake', 'mountains', 'trees'],
+                        context: 'Nature photograph',
+                      },
+                      aiGeneration: {
+                        status: 'INCONCLUSIVE',
+                        assessment: 'INCONCLUSIVE',
+                        label: 'Inconclusive Visual Check',
+                        observations: 'Natural landscape lighting observed.',
+                      },
+                      manipulation: {
+                        status: 'NO_VISIBLE_EDITS',
+                        assessment: 'NO_VISIBLE_EDITS',
+                        label: 'No Visible Edits',
+                        observations: 'Consistent lighting across mountain ridge.',
+                      },
+                      extractedText: '',
+                      detectedLanguage: 'None',
+                      hasFactualClaim: false,
+                      claims: [],
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+      } as any);
+
+      const res = await imageVerifier.verifyImage({ name: 'lake.png', dataUrl: VALID_1X1_PNG });
+      expect(res.imageModules.claimVerification.status).toBe('NO_CLAIM_DETECTED');
+      expect(res.verdict).toBe('UNVERIFIED');
+      const aiSig = res.signals.find((s) => s.name === 'Visual AI Generation Check');
+      expect(aiSig?.status).toBe('warning');
+      const revSig = res.signals.find((s) => s.name === 'Reverse-Image Search');
+      expect(revSig?.status).toBe('unavailable');
+    });
+
+    it('REG-02: AI-generated image with no factual claim keeps visual assessment separate from claim verification', async () => {
+      vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      imageDescription: 'Synthetic portrait showing anatomical artifacts.',
+                      overview: {
+                        visualSummary: 'Stylized portrait with warped hand fingers.',
+                        sceneType: 'DIGITAL_ART',
+                        objectsAndSubjects: ['portrait'],
+                        context: 'Digital illustration',
+                      },
+                      aiGeneration: {
+                        status: 'POSSIBLE_AI',
+                        assessment: 'LIKELY_AI_GENERATED',
+                        label: 'Likely AI-Generated',
+                        observations: 'Six fingers visible and blurred background patterns.',
+                      },
+                      manipulation: {
+                        status: 'NO_VISIBLE_EDITS',
+                        assessment: 'NORMAL_DESIGN_EDITING',
+                        label: 'Synthetic Render',
+                        observations: 'Consistent synthetic texture.',
+                      },
+                      extractedText: '',
+                      hasFactualClaim: false,
+                      claims: [],
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+      } as any);
+
+      const res = await imageVerifier.verifyImage({ name: 'ai_art.png', dataUrl: VALID_1X1_PNG });
+      expect(res.imageAuthenticity).toBe('POSSIBLE_AI');
+      expect(res.imageModules.claimVerification.status).toBe('NO_CLAIM_DETECTED');
+      expect(res.imageModules.aiGeneration.limitations).toMatch(/not a validated forensic AI detector/i);
+      const aiSig = res.signals.find((s) => s.name === 'Visual AI Generation Check');
+      expect(aiSig?.status).toBe('warning');
+    });
+
+    it('REG-03: Screenshot containing a factual headline extracts OCR text separately from AI overview', async () => {
+      vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      imageDescription: 'News card screenshot showing WHO polio announcement.',
+                      overview: {
+                        visualSummary: 'Social screenshot containing headline banner.',
+                        sceneType: 'SCREENSHOT',
+                        objectsAndSubjects: ['news headline'],
+                        context: 'Screenshot post',
+                      },
+                      aiGeneration: { status: 'UNLIKELY_AI', assessment: 'DIGITAL_GRAPHIC_ILLUSTRATION', observations: 'Clean crisp typography.' },
+                      manipulation: { status: 'NO_VISIBLE_EDITS', assessment: 'NORMAL_DESIGN_EDITING', observations: 'Standard app screenshot.' },
+                      extractedText: 'WHO declared India polio-free in March 2014',
+                      cleanedReadableText: 'WHO declared India polio-free in March 2014',
+                      detectedLanguage: 'English',
+                      importantHeadlines: ['WHO declared India polio-free in March 2014'],
+                      detectedDates: ['March 2014'],
+                      hasFactualClaim: true,
+                      factualClaim: 'WHO declared India polio-free in March 2014',
+                      claims: [{ text: 'WHO declared India polio-free in March 2014', type: 'HEADLINE', isVerifiable: true }],
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+      } as any);
+
+      vi.spyOn(realtimeVerifier, 'verifyClaim').mockResolvedValueOnce({
+        verdict: 'TRUE',
+        verdictLabel: 'TRUE / SUPPORTED',
+        claimStatus: 'CURRENTLY_SUPPORTED',
+        explanation: 'WHO South-East Asia Region including India was certified polio-free on March 27, 2014.',
+        claim: 'WHO declared India polio-free in March 2014',
+        originalClaim: 'WHO declared India polio-free in March 2014',
+        isLiveWebVerified: true,
+        searchTimestamp: new Date().toISOString(),
+        signals: [],
+        supportingEvidence: [{ name: 'WHO', url: 'https://www.who.int/india/polio', contentInspected: true }],
+        contradictingEvidence: [],
+        contextualEvidence: [],
+        sources: [{ name: 'WHO', url: 'https://www.who.int/india/polio', contentInspected: true }],
+      });
+
+      const res = await imageVerifier.verifyImage({ name: 'headline_shot.png', dataUrl: VALID_1X1_PNG });
+      expect(res.explainThisImage?.overview.visualSummary).toContain('Social screenshot');
+      expect(res.explainThisImage?.extractedText.originalText).toBe('WHO declared India polio-free in March 2014');
+      expect(res.verdict).toBe('TRUE');
+    });
+
+    it('REG-04: Multilingual OCR and Romanized Telugu text are extracted, labeled, and verified without fabrication', async () => {
+      vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      imageDescription: 'Social post in Romanized Telugu about heavy rain in Hyderabad.',
+                      overview: { visualSummary: 'Telugu text card', sceneType: 'POSTER', objectsAndSubjects: ['text card'], context: 'Regional update' },
+                      aiGeneration: { status: 'INCONCLUSIVE', assessment: 'DIGITAL_GRAPHIC_ILLUSTRATION', observations: 'Text graphic.' },
+                      manipulation: { status: 'NO_VISIBLE_EDITS', assessment: 'NORMAL_DESIGN_EDITING', observations: 'Overlay typography.' },
+                      extractedText: 'Hyderabad lo bhaari varadalu prajalu apramattanga undali',
+                      cleanedReadableText: 'Hyderabad lo bhaari varadalu prajalu apramattanga undali',
+                      detectedLanguage: 'Romanized Telugu',
+                      hasFactualClaim: true,
+                      factualClaim: 'Hyderabad lo bhaari varadalu prajalu apramattanga undali',
+                      claims: [{ text: 'Hyderabad lo bhaari varadalu prajalu apramattanga undali', type: 'HEADLINE', isVerifiable: true }],
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+      } as any);
+
+      vi.spyOn(realtimeVerifier, 'verifyClaim').mockResolvedValueOnce({
+        verdict: 'TRUE',
+        verdictLabel: 'TRUE / SUPPORTED',
+        explanation: 'IMD and local reports confirmed heavy rains in Hyderabad.',
+        claim: 'Hyderabad lo bhaari varadalu prajalu apramattanga undali',
+        originalClaim: 'Hyderabad lo bhaari varadalu prajalu apramattanga undali',
+        detectedLanguage: 'Romanized Telugu',
+        isLiveWebVerified: true,
+        searchTimestamp: new Date().toISOString(),
+        signals: [],
+        supportingEvidence: [{ name: 'The Hindu', url: 'https://thehindu.com/hyd-rains', contentInspected: true }],
+        contradictingEvidence: [],
+        contextualEvidence: [],
+        sources: [{ name: 'The Hindu', url: 'https://thehindu.com/hyd-rains', contentInspected: true }],
+      });
+
+      const res = await imageVerifier.verifyImage({ name: 'telugu_roman.png', dataUrl: VALID_1X1_PNG });
+      expect(res.detectedLanguage).toBe('Romanized Telugu');
+      expect(res.explainThisImage?.extractedText.originalText).toContain('Hyderabad lo bhaari varadalu');
+    });
+
+    it('REG-05: Duplicate, decorative UI chrome, standalone dates, and incomplete fragments are deduplicated/rejected', () => {
+      const claims = prepareImageClaimsForVerification({
+        rawClaims: [
+          { text: 'BREAKING NEWS: ISRO launched Aditya-L1 mission', type: 'HEADLINE', isVerifiable: true },
+          { text: 'ISRO launched Aditya-L1 mission', type: 'FACTUAL_CLAIM', isVerifiable: true },
+          { text: 'LIVE UPDATES', type: 'HEADLINE', isVerifiable: true },
+          { text: 'September 2, 2023', type: 'FACTUAL_CLAIM', isVerifiable: true },
+          { text: 'ISRO launched the', type: 'FACTUAL_CLAIM', isVerifiable: true },
+        ],
+        factualClaim: 'ISRO launched Aditya-L1 mission',
+        hasFactualClaim: true,
+        decorativeText: ['LIVE UPDATES'],
+      });
+      expect(claims).toHaveLength(1);
+      expect(claims[0].text).toContain('ISRO launched Aditya-L1');
+    });
+
+    it('REG-06: Relevant versus unrelated source filtering strictly excludes off-topic same-entity articles', () => {
+      const unrelated = evaluateSourceRelevanceForImageClaim(
+        { name: 'ISRO canteen tender notice', url: 'https://example.com/isro-canteen', snippet: 'ISRO invited catering bids.', contentInspected: true },
+        'ISRO launched Chandrayaan-3 mission'
+      );
+      const relevant = evaluateSourceRelevanceForImageClaim(
+        { name: 'ISRO Chandrayaan-3 launch', url: 'https://isro.gov.in/ch3-launch', snippet: 'ISRO successfully launched the Chandrayaan-3 mission.', contentInspected: true },
+        'ISRO launched Chandrayaan-3 mission'
+      );
+      expect(unrelated.isRelevant).toBe(false);
+      expect(relevant.isRelevant).toBe(true);
+    });
+
+    it('REG-07: Historical event presented with newer breaking-news date separates TRUE underlying fact from MISLEADING context', () => {
+      const evalRes = evaluateImageTemporalContext({
+        claim: 'Ratan Tata passed away',
+        imageContext: {
+          extractedText: 'BREAKING NEWS: Ratan Tata passes away December 10, 2026',
+          detectedDates: ['December 10, 2026'],
+          sceneType: 'NEWS_IMAGE',
+        },
+        underlyingVerdict: 'TRUE',
+        aiEventDate: 'October 9, 2024',
+        supportingEvidence: [{ name: 'BBC', url: 'https://bbc.com/ratan-tata', pubDate: '2024-10-10', contentInspected: true }],
+      });
+      expect(evalRes.underlyingClaimVerdict).toBe('TRUE');
+      expect(evalRes.imageContextStatus).toBe('MISLEADING_OUT_OF_CONTEXT');
+      expect(evalRes.finalVerdict).toBe('MISLEADING');
+    });
+
+    it('REG-08: Current event matching its publication date retains ACCURATE_CONTEXT without misleading flag', () => {
+      const todayIso = new Date().toISOString().split('T')[0];
+      const evalRes = evaluateImageTemporalContext({
+        claim: 'RBI kept policy repo rate unchanged',
+        imageContext: {
+          extractedText: `RBI Monetary Policy Committee announcement ${todayIso}`,
+          detectedDates: [todayIso],
+          sceneType: 'NEWS_IMAGE',
+        },
+        underlyingVerdict: 'TRUE',
+        aiEventDate: todayIso,
+        aiPubDate: todayIso,
+        supportingEvidence: [{ name: 'RBI', url: 'https://rbi.org.in/press', pubDate: todayIso, contentInspected: true }],
+      });
+      expect(evalRes.finalVerdict).toBe('TRUE');
+      expect(evalRes.imageContextStatus).toBe('ACCURATE_CONTEXT');
+    });
+
+    it('REG-09: Insufficient evidence or failed claim combined with unverified claim never silently turns verified', async () => {
+      vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      imageDescription: 'Two claims graphic.',
+                      overview: { visualSummary: 'Dual headline card', sceneType: 'NEWS_IMAGE', objectsAndSubjects: [], context: 'News card' },
+                      aiGeneration: { status: 'INCONCLUSIVE', assessment: 'DIGITAL_GRAPHIC_ILLUSTRATION', observations: 'Graphic.' },
+                      manipulation: { status: 'NO_VISIBLE_EDITS', assessment: 'NORMAL_DESIGN_EDITING', observations: 'Standard layout.' },
+                      extractedText: 'Fake hoax X happened. Unconfirmed rumor Y reported.',
+                      hasFactualClaim: true,
+                      claims: [
+                        { text: 'Country X banned all digital payments forever', type: 'FACTUAL_CLAIM', isVerifiable: true },
+                        { text: 'Mystery object spotted over Northern ocean', type: 'FACTUAL_CLAIM', isVerifiable: true },
+                      ],
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+      } as any);
+
+      const spy = vi.spyOn(realtimeVerifier, 'verifyClaim');
+      spy.mockResolvedValueOnce({
+        verdict: 'FALSE',
+        verdictLabel: 'FALSE / CONTRADICTED',
+        explanation: 'Central bank refuted ban.',
+        claim: 'Country X banned all digital payments forever',
+        originalClaim: 'Country X banned all digital payments forever',
+        isLiveWebVerified: true,
+        searchTimestamp: new Date().toISOString(),
+        signals: [],
+        supportingEvidence: [],
+        contradictingEvidence: [{ name: 'Central Bank', url: 'https://cb.gov/refute', contentInspected: true }],
+        contextualEvidence: [],
+        sources: [{ name: 'Central Bank', url: 'https://cb.gov/refute', contentInspected: true }],
+      });
+      spy.mockResolvedValueOnce({
+        verdict: 'UNVERIFIED',
+        verdictLabel: 'UNVERIFIED / INSUFFICIENT EVIDENCE',
+        explanation: 'Insufficient evidence.',
+        claim: 'Mystery object spotted over Northern ocean',
+        originalClaim: 'Mystery object spotted over Northern ocean',
+        isLiveWebVerified: false,
+        searchTimestamp: new Date().toISOString(),
+        signals: [],
+        supportingEvidence: [],
+        contradictingEvidence: [],
+        contextualEvidence: [],
+        sources: [],
+      });
+
+      const res = await imageVerifier.verifyImage({ name: 'false_plus_unverified.png', dataUrl: VALID_1X1_PNG });
+      expect(res.verdict).toBe('FALSE');
+      expect(res.verdict).not.toBe('TRUE');
+      expect(res.verdict).not.toBe('PARTLY_TRUE');
+    });
+
+    it('REG-10: Gemini AbortError timeout and 429 quota exhaustion are reported separately without returning REAL or FAKE', async () => {
+      vi.spyOn(globalThis, 'fetch').mockRejectedValue(Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+      const timeoutRes = await imageVerifier.verifyImage({ name: 'timeout.png', dataUrl: VALID_1X1_PNG });
+      expect(timeoutRes.aiAnalysisStatus).toBe('TIMEOUT');
+      expect(timeoutRes.verdict).toBe('UNVERIFIED');
+      expect(['REAL', 'FAKE']).not.toContain(timeoutRes.verdict);
+      expect(timeoutRes.partialFailure).toBe(true);
+      expect(timeoutRes.aiNotice).toMatch(/OCR.*unavailable|Unavailable/i);
+    });
+
+    it('REG-11: Missing EXIF metadata sets Metadata signal to warning and states missing EXIF is not proof of fake', async () => {
+      vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      imageDescription: 'Plain image without metadata.',
+                      overview: { visualSummary: 'Plain graphic', sceneType: 'OTHER', objectsAndSubjects: [], context: 'Image' },
+                      aiGeneration: { status: 'UNLIKELY_AI', assessment: 'LIKELY_GENUINE_PHOTOGRAPH', observations: 'Normal optics.' },
+                      manipulation: { status: 'NO_VISIBLE_EDITS', assessment: 'NO_VISIBLE_EDITS', observations: 'No edits visible.' },
+                      extractedText: '',
+                      hasFactualClaim: false,
+                      claims: [],
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+      } as any);
+
+      const res = await imageVerifier.verifyImage({ name: 'no_exif.png', dataUrl: VALID_1X1_PNG });
+      expect(res.imageModules.provenance.exifFound).toBe(false);
+      expect(res.imageModules.provenance.summary).toMatch(/missing metadata does not prove an image is fake/i);
+      const metaSig = res.signals.find((s) => s.name === 'Metadata & Provenance Audit');
+      expect(metaSig?.status).toBe('warning');
+    });
+
+    it('REG-12: C2PA marker bytes set c2paFound=true, c2paValidated=false, warning signal, and unvalidated disclosure', async () => {
+      const rawPng = Buffer.from(VALID_1X1_PNG.split(',')[1], 'base64');
+      const withC2pa = Buffer.concat([rawPng, Buffer.from('c2pa_manifest_jumb_marker_test', 'ascii')]);
+      const dataUrlC2pa = `data:image/png;base64,${withC2pa.toString('base64')}`;
+
+      vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      imageDescription: 'Image with embedded C2PA container bytes.',
+                      overview: { visualSummary: 'Photo with C2PA bytes', sceneType: 'PHOTOGRAPH', objectsAndSubjects: [], context: 'Camera export' },
+                      aiGeneration: { status: 'INCONCLUSIVE', assessment: 'INCONCLUSIVE', observations: 'No clear artifacts.' },
+                      manipulation: { status: 'NO_VISIBLE_EDITS', assessment: 'NO_VISIBLE_EDITS', observations: 'No visible edits.' },
+                      extractedText: '',
+                      hasFactualClaim: false,
+                      claims: [],
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+      } as any);
+
+      const res = await imageVerifier.verifyImage({ name: 'c2pa_photo.png', dataUrl: dataUrlC2pa });
+      expect(res.imageModules.provenance.c2paFound).toBe(true);
+      expect(res.imageModules.provenance.c2paValidated).toBe(false);
+      expect(res.imageModules.provenance.summary).toMatch(/cryptographic signature validation is not implemented/i);
+      const metaSig = res.signals.find((s) => s.name === 'Metadata & Provenance Audit');
+      expect(metaSig?.status).toBe('warning');
+    });
+
+    it('REG-13: Existing text verification behavior remains intact across factual and debunked claims', async () => {
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async (url: any) => {
+        const u = typeof url === 'string' ? url : url.toString();
+        if (u.includes('generativelanguage')) {
+          return {
+            ok: true,
+            json: async () => ({
+              candidates: [
+                {
+                  content: {
+                    parts: [
+                      {
+                        text: JSON.stringify({
+                          verdict: 'FALSE',
+                          verdictLabel: 'FALSE / CONTRADICTED',
+                          explanation: 'Contradicted by WHO guidance.',
+                          supportingIndices: [],
+                          contradictingIndices: [1],
+                          contextualIndices: [],
+                        }),
+                      },
+                    ],
+                  },
+                },
+              ],
+            }),
+          } as any;
+        }
+        return {
+          ok: true,
+          text: async () =>
+            '<rss><channel><item><title>Fact check: miracle drink claim is false</title><link>https://who.int/factcheck</link><description>WHO confirms miracle drink claims are false and contradicted by clinical studies.</description></item></channel></rss>',
+        } as any;
+      });
+
+      const res = await realtimeVerifier.verifyClaim('Miracle herb drink cures diabetes in 24 hours');
+      expect(res.verdict).toBe('FALSE');
+      expect(res.contradictingEvidence.length).toBeGreaterThan(0);
+      expect(res.signals).toHaveLength(4);
+    });
   });
 });

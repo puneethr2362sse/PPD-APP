@@ -1,99 +1,110 @@
-# VerifyAI — Neural Fact-Checking & Deepfake Forensics Platform
+# VerifyAI — Multilingual Text & Image Fact-Checking Platform
 
-[![Live Website](https://img.shields.io/badge/Live_Website-https%3A%2F%2Fapp--eight--woad--32.vercel.app-06B6D4?style=for-the-badge&logo=vercel&logoColor=white)](https://app-eight-woad-32.vercel.app)
-[![GitHub Repository](https://img.shields.io/badge/GitHub-puneethr2362sse%2FPPD--APP-181717?style=for-the-badge&logo=github&logoColor=white)](https://github.com/puneethr2362sse/PPD-APP)
-[![CI/CD Pipeline](https://img.shields.io/badge/CI%2FCD-Passing-10B981?style=for-the-badge&logo=githubactions&logoColor=white)](https://github.com/puneethr2362sse/PPD-APP/actions)
-[![Tests Passing](https://img.shields.io/badge/Tests-329%20Passed-10B981?style=for-the-badge&logo=vitest&logoColor=white)](https://github.com/puneethr2362sse/PPD-APP/actions)
-[![Firebase DB](https://img.shields.io/badge/Database-Firebase%20Firestore-FFCA28?style=for-the-badge&logo=firebase&logoColor=black)](https://firebase.google.com)
-[![Expo Mobile](https://img.shields.io/badge/Mobile-Expo%20%2F%20React%20Native-000020?style=for-the-badge&logo=expo&logoColor=white)](https://expo.dev)
+VerifyAI is a full-stack web, API, and Expo mobile application for verifying text claims, news headlines, and uploaded images using live web evidence retrieval, temporal/context analysis, image metadata inspection, and Gemini Vision/AI reasoning.
 
 ---
 
-## 🌐 Live Production & Deployment Links
-- **Primary Production Domain**: [https://app-eight-woad-32.vercel.app](https://app-eight-woad-32.vercel.app)
-- **Direct Vercel Deployment**: [https://app-mndieewpv-puneethr2362sse-1511.vercel.app](https://app-mndieewpv-puneethr2362sse-1511.vercel.app)
-- **GitHub Repository**: [https://github.com/puneethr2362sse/PPD-APP](https://github.com/puneethr2362sse/PPD-APP)
-- **CI/CD Workflow Runs**: [https://github.com/puneethr2362sse/PPD-APP/actions](https://github.com/puneethr2362sse/PPD-APP/actions)
-
----
-
-## 📊 Automated Test Execution Matrix (329 Tests)
-
-VerifyAI includes an industrial-grade automated verification test suite spanning **329 comprehensive tests** running across 7 dedicated suites:
-
-| Test Suite | Total Tests | Passed | Failed | Duration | Status | Report Artifact |
-| :--- | :---: | :---: | :---: | :---: | :---: | :--- |
-| **Selenium Web E2E Suite** | **80** | 80 | 0 | ~329ms | ✅ PASSED | `selenium-report` |
-| **Appium Mobile Native Suite** | **75** | 75 | 0 | ~19ms | ✅ PASSED | `appium-report` |
-| **High-Concurrency Load Suite** | **75** | 75 | 0 | ~340ms | ✅ PASSED | `load-report` |
-| **Security Assessment Suite** | **75** | 75 | 0 | ~76ms | ✅ PASSED | `security-report` |
-| **Real-Time Fact Verification Suite** | **7** | 7 | 0 | ~48s | ✅ PASSED | `realtime-report` |
-| **User ID & Profile Flow Suite** | **17** | 17 | 0 | ~300ms | ✅ PASSED | `profile-report` |
-| **TOTAL** | **329** | **329** | **0** | **~50s** | 🏆 **100%** | **Published Artifacts** |
-
----
-
-## 📦 GitHub Actions Artifacts Produced During Runtime
-
-Each run of the GitHub Actions CI/CD pipeline produces downloadable artifacts:
-1. 📄 **`selenium-report`**: Web interaction, OTP auto-advance, responsive desktop shell, and veracity workflow test reports.
-2. 📱 **`appium-report`**: Mobile Expo camera, photo gallery selection, 4-box OTP, and touch gesture test reports.
-3. ⚡ **`load-report`**: High-concurrency throughput benchmarks, Firestore atomic write tests, and latency reports.
-4. 🛡️ **`security-report`**: Zero-password architecture validation, XSS sanitization, and multi-tenant isolation assessment.
-5. 🌐 **`web-build`**: Full production distribution bundle.
-
----
-
-## 🛠️ Architecture & Dual Experience
+## Architecture Overview
 
 ```
 VerifyAI Platform
-├── 1. Web Application (React 19 + TypeScript + Tailwind CSS + Vite)
-│   ├── Responsive desktop shell (no artificial phone frames)
-│   ├── Floating device switcher with QR Code modal for mobile phones
-│   └── 4-Box auto-advancing OTP authentication
+├── 1. Web Application (React 19 + TypeScript + Vite + Tailwind CSS)
+│   ├── Responsive web UI (src/pages/, src/components/, src/context/, src/services/)
+│   ├── Authentication (Email + Password, Google Sign-In, 4-digit OTP)
+│   ├── Text Claim & Image Verification Workspaces
+│   └── Structured Result View (decoupled factual verdict, context status, image authenticity & limitations)
 │
-├── 2. Native Mobile App (React Native + Expo SDK 51)
-│   ├── Located in /mobile directory
-│   ├── Native Camera & Photo Gallery integration (expo-image-picker)
-│   ├── React Navigation (Auth Stack & Bottom Tabs)
-│   └── AsyncStorage native offline caching
+├── 2. Native Mobile App (React Native + Expo, SDK in /mobile)
+│   ├── Located in /mobile directory (Expo AppNavigator + Bottom Tabs)
+│   ├── Camera & Photo Gallery upload (expo-image-picker)
+│   ├── Bearer-token authenticated API client (mobile/src/services/api.ts)
+│   └── AsyncStorage offline session & scan history caching
 │
-└── 3. Backend & Vercel Serverless Layer (Express.js + Firebase / Firestore)
-    ├── api/index.ts: Vercel Serverless Functions Entrypoint
-    ├── Users Collection: User profiles (ID, Name, Email, Phone)
-    ├── OTPs Collection: Cryptographic 4-digit OTPs with 10-minute expiry
-    ├── Scans Collection: Isolated forensic records with 0/100 or 100/100 scoring
-    └── News Collection: Curated fact-checked trending news
+└── 3. Backend & Serverless API (Node.js + Express 5 + Vercel Serverless)
+    ├── server/index.ts (Local Express API server on PORT 5000)
+    ├── api/index.ts (Vercel Serverless Functions entrypoint)
+    ├── server/routes/: /api/auth, /api/verify, /api/history, /api/news, /api/health
+    ├── server/services/realtimeVerifier.ts (Text verification via DuckDuckGo, Google News RSS, Wikipedia & Gemini)
+    ├── server/services/imageVerifier.ts & imageClaimVerifier.ts (Image container inspection, OCR, claim dedup & temporal context)
+    └── server/firebaseConfig.ts (Firebase / Firestore + local persistent store fallback)
 ```
 
 ---
 
-## 🚀 Running the Project Locally
+## Verdicts & Image-Analysis Limitations
+
+VerifyAI separates factual claim verification from presentation context and visual image inspection, avoiding arbitrary fabricated numeric scores when quantitative confidence does not exist:
+
+- **Factual Claim Verdicts:** `TRUE`, `FALSE`, `PARTLY_TRUE`, `MISLEADING`, and `UNVERIFIED` (legacy `REAL` / `FAKE` retained only for backwards compatibility).
+- **Decoupled Assessments:**
+  - *Visual AI-Generation & Manipulation Assessment:* Uses Gemini Vision reasoning for visual observations only. **It is not a certified forensic deepfake detector or laboratory tool.**
+  - *Metadata & Provenance Inspection:* Inspects container bytes for dimensions, EXIF, XMP, software tags, and C2PA/JUMBF markers. **Missing metadata does not prove an image is fake, and embedded EXIF does not prove authenticity.**
+  - *C2PA Validation:* Container marker detection is implemented; **cryptographic C2PA signature validation is NOT implemented** (`c2paValidated: false`).
+  - *Reverse-Image Search:* Marked **`NOT_CONFIGURED`** until an external reverse-image search provider is integrated.
+  - *OCR Fallback:* Multilingual OCR (English, Telugu, Romanized Telugu, Tamil, Hindi, mixed-language) runs via Gemini Vision. No independent offline OCR engine is configured if Gemini Vision fails or hits quota limits; unavailable modules are disclosed explicitly.
+
+---
+
+## Automated Testing & CI/CD Matrix
+
+Test execution results are reconciled directly from Vitest JSON output into Excel (`VerifyAI_Test_Cases.xlsx`, `VerifyAI_Test_Report.xlsx`) and PDF (`VerifyAI_Test_Cases.pdf`, `VerifyAI_Test_Report.pdf`) artifacts by `scripts/generateReport.ts`.
+
+Latest verified local execution matrix (`reports/test-summary.json`):
+
+| Testing Category | Target | Actual | Shortfall | Passed | Failed | Skipped | Pass Rate |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| **1. API / Functional Testing** | 300 | 290 | 10 | 290 | 0 | 0 | 100.00% |
+| **2. Evidence Verification Testing** | 300 | 323 | 0 | 319 | 0 | 4 | 98.76% |
+| **3. Security Testing** | 300 | 300 | 0 | 300 | 0 | 0 | 100.00% |
+| **4. Load / Performance Testing** | 300 | 300 | 0 | 300 | 0 | 0 | 100.00% |
+| **5. Web & Mobile UI Testing** | 300 | 300 | 0 | 280 | 0 | 20 | 93.33% |
+| **Total** | **1,500** | **1,513** | **10** | **1,489** | **0** | **24** | **98.41%** |
+
+### Execution Layer Breakdown
+- **Component SSR & Service Unit Tests (`280`):** Real React SSR rendering and service/config verification across web (`src/`) and mobile (`mobile/src/`) using test shims where native UI runtimes are absent.
+- **Integration — Express / Serverless Routes (`243`):** Real HTTP-like route dispatches against Express & Vercel entrypoints.
+- **Integration — Live E2E (`5`):** End-to-end text & image verification pipeline checks.
+- **Unit / Service — Mocked I/O (`965`):** Security, load, evidence relevance, temporal analysis, and error resilience tests (`4` live-network tests skipped offline).
+- **Browser E2E — Selenium (`10`):** Marked **`SKIPPED`** when `SELENIUM_REMOTE_URL` is not configured.
+- **Device E2E — Appium (`10`):** Marked **`SKIPPED`** when `APPIUM_SERVER_URL` is not configured.
+
+Downloadable artifacts are uploaded in GitHub Actions under the workflow run's **Artifacts** tab (`.github/workflows/ci.yml`), even if an upstream test step fails.
+
+---
+
+## Local Development
+
+### Prerequisites
+- Node.js 20+ (CI runs Node.js 24)
+- Copy `.env.example` to `.env` and configure your local environment variables (never commit `.env` or real keys).
 
 ### 1. Web Application & Backend Server
 ```bash
-npm install
+npm ci
 npm run dev
 ```
-- **Web App**: `http://localhost:5173/`
-- **Express Backend**: `http://localhost:5000/api`
+- **Web App:** `http://localhost:5173/`
+- **Express Backend:** `http://localhost:5000/api`
 
 ### 2. Native Expo Mobile App
 ```bash
+npm --prefix mobile ci
 npm run mobile
 ```
-Scan the generated QR code in the **Expo Go** app on your iPhone or Android phone.
+Open the QR code in **Expo Go** on iOS or Android. Configure `EXPO_PUBLIC_API_BASE_URL` in your mobile environment if targeting a custom backend URL.
 
-### 3. Running the Automated Tests
+### 3. Type Checks, Build & Tests
 ```bash
+npx tsc -b
+npx tsc -p tsconfig.server.json --noEmit
+npm --prefix mobile exec -- tsc --noEmit
+npm run build
 npm test
+npm run test:report
 ```
-*(or `npx vitest run`)*
 
 ---
 
-## 🔒 Security Architecture
-- **100% Passwordless**: No passwords stored in the database. Authentication is handled exclusively through single-use 4-digit OTP codes.
-- **Tenant Isolation**: All scans and history queries are strictly scoped to the authenticated user's email.
-- **Strict Scoring**: Veracity verdicts are scored strictly as **`0/100 FAKE`** (with glowing rose alert) or **`100/100 REAL`** (with glowing emerald alert).
+## Repository Links
+- **GitHub Repository:** [https://github.com/puneethr2362sse/PPD-APP](https://github.com/puneethr2362sse/PPD-APP)
+- **CI/CD Workflows:** [https://github.com/puneethr2362sse/PPD-APP/actions](https://github.com/puneethr2362sse/PPD-APP/actions)

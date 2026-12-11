@@ -38,7 +38,16 @@ const suites = [
 ];
 
 function generateHTMLReport(suite) {
-  return `<!DOCTYPE html>
+    const badgeLabel =
+      suite.testsCount === 0
+        ? 'NO TESTS RUN'
+        : suite.failedCount > 0
+          ? `FAILED (${suite.failedCount})`
+          : suite.skippedCount > 0
+            ? `PASSED WITH ${suite.skippedCount} SKIPPED`
+            : 'ALL PASSED';
+
+    return `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
@@ -69,7 +78,7 @@ function generateHTMLReport(suite) {
         <h1>${suite.title}</h1>
         <p style="color: #94A3B8; font-size: 13px; margin: 4px 0 0 0;">VerifyAI Automated Test Suite • Vitest & Verification Engine</p>
       </div>
-      <div class="badge">${suite.failedCount === 0 ? '100% PASSED' : 'ACTION REQUIRED'}</div>
+      <div class="badge">${badgeLabel}</div>
     </div>
 
     <div>
@@ -86,8 +95,12 @@ function generateHTMLReport(suite) {
         <div class="stat-lbl">Passed Tests</div>
       </div>
       <div class="stat">
-        <div class="stat-val" style="color: #CBD5E1;">${suite.duration}</div>
-        <div class="stat-lbl">Execution Duration</div>
+        <div class="stat-val" style="color: #F59E0B;">${suite.skippedCount}</div>
+        <div class="stat-lbl">Skipped Tests</div>
+      </div>
+      <div class="stat">
+        <div class="stat-val" style="color: #F43F5E;">${suite.failedCount}</div>
+        <div class="stat-lbl">Failed Tests</div>
       </div>
     </div>
 
@@ -104,8 +117,8 @@ function generateHTMLReport(suite) {
         ${suite.categories.map(c => `
           <tr>
             <td><strong>${c.name}</strong></td>
-            <td style="color: #38BDF8; font-weight: 700;">${c.count} tests</td>
-            <td><span class="pass-icon">✓ PASSED</span></td>
+            <td style="color: #38BDF8; font-weight: 700;">${c.passed}/${c.count} passed (${c.failed} failed, ${c.skipped} skipped)</td>
+            <td><span class="pass-icon">${c.failed > 0 ? '✗ FAILED' : c.skipped > 0 ? '• PARTIAL / SKIPPED' : c.count > 0 ? '✓ PASSED' : 'NOT RUN'}</span></td>
           </tr>
         `).join('')}
       </tbody>
@@ -130,10 +143,10 @@ suites.forEach(suite => {
   let testsCount = 0;
   let passedCount = 0;
   let failedCount = 0;
+  let skippedCount = 0;
   const categories = [];
 
   if (fs.existsSync(rootXlsx)) {
-    // Copy the excel workbook inside the artifact folder
     fs.copyFileSync(rootXlsx, path.join(dir, suite.xlsxName));
 
     try {
@@ -144,8 +157,8 @@ suites.forEach(suite => {
         testsCount = rows.length;
         passedCount = rows.filter(r => r.Status === 'PASSED').length;
         failedCount = rows.filter(r => r.Status === 'FAILED').length;
+        skippedCount = rows.filter(r => r.Status === 'SKIPPED').length;
 
-        // Group by scenario prefix or subcategory
         const catMap = new Map();
         rows.forEach(r => {
           const scenario = r['Scenario'] || '';
@@ -157,11 +170,18 @@ suites.forEach(suite => {
           } else if (r['Test Suite']) {
             cat = r['Test Suite'];
           }
-          catMap.set(cat, (catMap.get(cat) || 0) + 1);
+          if (!catMap.has(cat)) {
+            catMap.set(cat, { count: 0, passed: 0, failed: 0, skipped: 0 });
+          }
+          const entry = catMap.get(cat);
+          entry.count++;
+          if (r.Status === 'PASSED') entry.passed++;
+          else if (r.Status === 'FAILED') entry.failed++;
+          else if (r.Status === 'SKIPPED') entry.skipped++;
         });
 
-        catMap.forEach((count, name) => {
-          categories.push({ name, count });
+        catMap.forEach((stats, name) => {
+          categories.push({ name, ...stats });
         });
       }
     } catch (err) {
@@ -169,11 +189,6 @@ suites.forEach(suite => {
     }
   }
 
-  if (categories.length === 0) {
-    categories.push({ name: suite.title, count: testsCount || 1 });
-  }
-
-  // Write JSON report
   fs.writeFileSync(
     path.join(dir, 'summary.json'),
     JSON.stringify({
@@ -182,6 +197,7 @@ suites.forEach(suite => {
       total: testsCount,
       passed: passedCount,
       failed: failedCount,
+      skipped: skippedCount,
       duration: 'Completed',
       timestamp: new Date().toISOString(),
       categories,
@@ -189,7 +205,6 @@ suites.forEach(suite => {
     'utf-8'
   );
 
-  // Write HTML report
   fs.writeFileSync(
     path.join(dir, 'index.html'),
     generateHTMLReport({
@@ -198,6 +213,7 @@ suites.forEach(suite => {
       testsCount,
       passedCount,
       failedCount,
+      skippedCount,
       duration: 'Real Vitest Run',
       categories,
     }),

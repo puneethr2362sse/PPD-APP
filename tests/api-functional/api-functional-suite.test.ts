@@ -1,6 +1,7 @@
 import express from 'express';
 import { EventEmitter } from 'events';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import vercelApp from '../../api/index.js';
 import { authRouter } from '../../server/routes/auth.js';
 import { verifyRouter } from '../../server/routes/verify.js';
 import { historyRouter } from '../../server/routes/history.js';
@@ -1652,12 +1653,119 @@ describe('Category 1: API & Functional Integration Suite (243 Cases)', () => {
       expect(getCachedResultForRefresh('nonexistent_229')).toBeNull();
     });
 
-    for (let i = 230; i <= 243; i++) {
-      it(`API-${i}: end-to-end API contract & edge regression check ${i}`, async () => {
-        const res = await dispatchApp(app, 'GET', '/api/health');
-        expect(res.status).toBe(200);
-        expect(res.body.timestamp).toBeTruthy();
+    it('API-230: Vercel serverless entrypoint GET /health returns ok status', async () => {
+      const res = await dispatchApp(vercelApp, 'GET', '/health');
+      expect(res.status).toBe(200);
+      expect(res.body.status).toBe('ok');
+      expect(res.body.environment).toMatch(/Vercel/i);
+    });
+
+    it('API-231: Vercel serverless entrypoint GET /api/health returns parity payload', async () => {
+      const res = await dispatchApp(vercelApp, 'GET', '/api/health');
+      expect(res.status).toBe(200);
+      expect(res.body.database).toContain('Firebase');
+    });
+
+    it('API-232: POST /api/verify/text rejects authenticated email spoofing with 403', async () => {
+      const tok = signAuthToken({ id: 'u232', email: 'realuser232@example.com' });
+      const res = await dispatchApp(app, 'POST', '/api/verify/text', {
+        headers: { authorization: `Bearer ${tok}` },
+        body: { text: 'Test claim text', email: 'spoofed232@example.com' },
       });
-    }
+      expect(res.status).toBe(403);
+      expect(res.body.success).toBe(false);
+    });
+
+    it('API-233: POST /api/verify/text rejects payloads exceeding 20,000 characters with 413', async () => {
+      const tok = signAuthToken({ id: 'u233', email: 'u233@example.com' });
+      const res = await dispatchApp(app, 'POST', '/api/verify/text', {
+        headers: { authorization: `Bearer ${tok}` },
+        body: { text: 'A'.repeat(20001) },
+      });
+      expect(res.status).toBe(413);
+      expect(res.body.success).toBe(false);
+    });
+
+    it('API-234: POST /api/verify/image rejects authenticated email spoofing with 403', async () => {
+      const tok = signAuthToken({ id: 'u234', email: 'u234@example.com' });
+      const res = await dispatchApp(app, 'POST', '/api/verify/image', {
+        headers: { authorization: `Bearer ${tok}` },
+        body: { dataUrl: VALID_1X1_PNG, email: 'other234@example.com' },
+      });
+      expect(res.status).toBe(403);
+    });
+
+    it('API-235: POST /api/verify/image rejects missing dataUrl with 400', async () => {
+      const tok = signAuthToken({ id: 'u235', email: 'u235@example.com' });
+      const res = await dispatchApp(app, 'POST', '/api/verify/image', {
+        headers: { authorization: `Bearer ${tok}` },
+        body: { name: 'empty.png' },
+      });
+      expect(res.status).toBe(400);
+    });
+
+    it('API-236: POST /api/verify/image rejects invalid/non-dataUrl payload with 400', async () => {
+      const tok = signAuthToken({ id: 'u236', email: 'u236@example.com' });
+      const res = await dispatchApp(app, 'POST', '/api/verify/image', {
+        headers: { authorization: `Bearer ${tok}` },
+        body: { name: 'bad.png', dataUrl: 'http://example.com/bad.png' },
+      });
+      expect(res.status).toBe(400);
+    });
+
+    it('API-237: verifyAuthToken rejects tampered HMAC signature cleanly', () => {
+      const tok = signAuthToken({ id: 'u237', email: 'u237@example.com' });
+      const tampered = tok.slice(0, -4) + 'dead';
+      expect(verifyAuthToken(tampered)).toBeNull();
+    });
+
+    it('API-238: GET /api/history requires authentication and returns 401 without bearer token', async () => {
+      const res = await dispatchApp(app, 'GET', '/api/history');
+      expect(res.status).toBe(401);
+    });
+
+    it('API-239: GET /api/history/stats enforces email isolation for authenticated user', async () => {
+      const tok = signAuthToken({ id: 'u239', email: 'owner239@example.com' });
+      const res = await dispatchApp(app, 'GET', '/api/history/stats?email=victim239@example.com', {
+        headers: { authorization: `Bearer ${tok}` },
+      });
+      expect([200, 403]).toContain(res.status);
+      if (res.status === 200) {
+        expect(res.body.stats).toBeDefined();
+      }
+    });
+
+    it('API-240: DELETE /api/history/:id returns 401 when unauthenticated', async () => {
+      const res = await dispatchApp(app, 'DELETE', '/api/history/scan_nonexistent_240');
+      expect(res.status).toBe(401);
+    });
+
+    it('API-241: PUT /api/auth/profile rejects unauthenticated profile modification with 401', async () => {
+      const res = await dispatchApp(app, 'PUT', '/api/auth/profile', {
+        body: { name: 'Hacker' },
+      });
+      expect(res.status).toBe(401);
+    });
+
+    it('API-242: POST /api/auth/verify-otp rejects expired OTP code with 400 or 401', async () => {
+      const email = 'expired_api242@example.com';
+      firestoreDB.setOtp(email, {
+        email,
+        code: '1234',
+        expiresAt: Date.now() - 10000,
+        purpose: 'login',
+      });
+      const res = await dispatchApp(app, 'POST', '/api/auth/verify-otp', {
+        body: { email, code: '1234' },
+      });
+      expect([400, 401]).toContain(res.status);
+    });
+
+    it('API-243: parseLooseDate parses ISO, DMY, MDY and rejects non-date text accurately', () => {
+      expect(parseLooseDate('2024-10-09')?.year).toBe(2024);
+      expect(parseLooseDate('10 Dec 2026')?.month).toBe(12);
+      expect(parseLooseDate('December 10, 2026')?.day).toBe(10);
+      expect(parseLooseDate('no date here')).toBeUndefined();
+    });
   });
 });

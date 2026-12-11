@@ -1,15 +1,19 @@
 {
   "suite": "selenium-report",
   "title": "Selenium Web E2E & Component Test Report",
-  "total": 300,
-  "passed": 300,
+  "total": 150,
+  "passed": 140,
   "failed": 0,
+  "skipped": 10,
   "duration": "Completed",
-  "timestamp": "2026-12-11T04:13:52.995Z",
+  "timestamp": "2026-12-11T05:18:17.740Z",
   "categories": [
     {
-      "name": "Selenium Web Application E2E & Component Suite (300 Test Cases)",
-      "count": 300
+      "name": "VerifyAI Web UI Component, Routing & Service Suite (140 Real + 10 Selenium E2E)",
+      "count": 150,
+      "passed": 140,
+      "failed": 0,
+      "skipped": 10
     }
   ]
 }

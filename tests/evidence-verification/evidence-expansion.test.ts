@@ -488,9 +488,14 @@ describe('AI Vision & Evidence Verification Test Suite (Part 2: 233 Extended Sce
       expect(res.signals).toHaveLength(4);
     });
 
-    it('EVD-300: should verify complete 300-test evidence verification suite integrity and zero unhandled rejections', async () => {
-      const isReady = true;
-      expect(isReady).toBe(true);
+    it('EVD-300: should expand Romanized Telugu claim keywords and return structured signals without AI when Gemini key absent', async () => {
+      delete process.env.GEMINI_API_KEY;
+      delete process.env.GOOGLE_API_KEY;
+      const res = await realtimeVerifier.verifyClaim('Hyderabad lo eeroju bhaari varshalu vachindi');
+      expect(res.detectedLanguage).toMatch(/Telugu/i);
+      expect(res.signals).toHaveLength(4);
+      expect(['TRUE', 'FALSE', 'PARTLY_TRUE', 'MISLEADING', 'UNVERIFIED']).toContain(res.verdict);
+      expect(res.evidenceLimitations.length).toBeGreaterThan(0);
     });
   });
 });

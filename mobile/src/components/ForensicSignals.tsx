@@ -13,16 +13,28 @@ export const ForensicSignals: React.FC<ForensicSignalsProps> = ({ signals }) => 
       {signals.map((sig, idx) => {
         const isPassed = sig.status === 'passed';
         const isFailed = sig.status === 'failed';
+        const isUnavailable = sig.status === 'unavailable';
+        const hasScore = typeof sig.score === 'number' && !isNaN(sig.score);
+        const iconName = isPassed
+          ? 'checkmark-circle'
+          : isFailed
+            ? 'close-circle'
+            : isUnavailable
+              ? 'help-circle'
+              : 'warning';
+        const iconColor = isPassed
+          ? '#10b981'
+          : isFailed
+            ? '#f43f5e'
+            : isUnavailable
+              ? '#94a3b8'
+              : '#f59e0b';
 
         return (
           <View key={idx} style={styles.card}>
             <View style={styles.headerRow}>
               <View style={styles.titleRow}>
-                <Ionicons
-                  name={isPassed ? 'checkmark-circle' : isFailed ? 'close-circle' : 'warning'}
-                  size={16}
-                  color={isPassed ? '#10b981' : isFailed ? '#f43f5e' : '#f59e0b'}
-                />
+                <Ionicons name={iconName} size={16} color={iconColor} />
                 <Text style={styles.signalName}>{sig.name}</Text>
               </View>
 
@@ -33,31 +45,27 @@ export const ForensicSignals: React.FC<ForensicSignalsProps> = ({ signals }) => 
                     isPassed ? styles.pillPassed : isFailed ? styles.pillFailed : styles.pillWarning,
                   ]}
                 >
-                  <Text
-                    style={[
-                      styles.statusText,
-                      { color: isPassed ? '#34d399' : isFailed ? '#fb7185' : '#fcd34d' },
-                    ]}
-                  >
+                  <Text style={[styles.statusText, { color: iconColor }]}>
                     {sig.status.toUpperCase()}
                   </Text>
                 </View>
-                <Text style={styles.scoreText}>{sig.score}/100</Text>
+                {hasScore && <Text style={styles.scoreText}>{sig.score}/100</Text>}
               </View>
             </View>
 
-            {/* Progress bar */}
-            <View style={styles.barBg}>
-              <View
-                style={[
-                  styles.barFill,
-                  {
-                    width: `${Math.max(5, sig.score)}%`,
-                    backgroundColor: isPassed ? '#10b981' : isFailed ? '#f43f5e' : '#f59e0b',
-                  },
-                ]}
-              />
-            </View>
+            {hasScore && (
+              <View style={styles.barBg}>
+                <View
+                  style={[
+                    styles.barFill,
+                    {
+                      width: `${Math.max(5, sig.score || 0)}%`,
+                      backgroundColor: iconColor,
+                    },
+                  ]}
+                />
+              </View>
+            )}
 
             <Text style={styles.detailText}>{sig.detail}</Text>
           </View>

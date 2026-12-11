@@ -18,13 +18,32 @@ export interface OTPState {
 }
 
 export type ScanType = 'TEXT' | 'IMAGE';
-export type VerificationVerdict = 'REAL' | 'FAKE';
+export type VerificationVerdict =
+  | 'TRUE'
+  | 'FALSE'
+  | 'PARTLY_TRUE'
+  | 'MISLEADING'
+  | 'UNVERIFIED'
+  | 'REAL'
+  | 'FAKE';
 
 export interface ForensicSignal {
   name: string;
-  status: 'passed' | 'failed' | 'warning';
-  score: number;
+  status: 'passed' | 'failed' | 'warning' | 'unavailable';
+  score?: number;
   detail: string;
+}
+
+export interface VerifiedSource {
+  name: string;
+  title?: string;
+  url?: string;
+  domain?: string;
+  pubDate?: string;
+  reliability?: number;
+  snippet?: string;
+  contentInspected?: boolean;
+  stance?: string;
 }
 
 export interface VerificationResult {
@@ -33,16 +52,42 @@ export interface VerificationResult {
   type: ScanType;
   timestamp: string;
   formattedDate: string;
-  score: 0 | 100;
+  score?: number;
+  scoreUnavailableReason?: string;
   verdict: VerificationVerdict;
+  verdictLabel?: string;
+  underlyingClaimVerdict?: VerificationVerdict;
+  underlyingClaimVerdictLabel?: string;
+  imageContextStatus?: string;
+  imageContextLabel?: string;
+  imageContextExplanation?: string;
+  compoundVerdict?: string;
+  imageAuthenticity?: string;
+  imageAuthenticityLabel?: string;
+  imageDescription?: string;
+  claim?: string;
+  originalClaim?: string;
   preview: string;
   fullContent?: string;
   imageUrl?: string;
+  imagePreviewUnavailable?: boolean;
   imageDimensions?: { width: number; height: number };
   explanation: string;
-  confidence: number;
+  reasoning?: string;
+  confidence?: number;
+  aiAnalysisStatus?: string;
+  aiNotice?: string;
+  partialFailure?: boolean;
+  evidenceLimitations?: string[];
   signals: ForensicSignal[];
-  sources?: Array<{ name: string; url?: string; reliability: number }>;
+  supportingEvidence?: VerifiedSource[];
+  contradictingEvidence?: VerifiedSource[];
+  contextualEvidence?: VerifiedSource[];
+  sources?: VerifiedSource[];
+  explainThisImage?: any;
+  imageModules?: any;
+  timeline?: any;
+  claimStatus?: string;
 }
 
 export interface NewsItem {
@@ -52,9 +97,11 @@ export interface NewsItem {
   category: string;
   timeAgo: string;
   summary: string;
-  verifiedVerdict: VerificationVerdict;
-  score: 0 | 100;
+  link?: string;
+  pubDate?: string;
+  verifiedVerdict?: VerificationVerdict;
+  score?: number;
   claimText: string;
   imageUrl?: string;
-  tags: string[];
+  tags?: string[];
 }
