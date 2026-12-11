@@ -73,8 +73,8 @@ export const TextScanPage: React.FC = () => {
       addScan(result);
       setIsScanning(false);
       
-      // Navigate to detailed result page
-      navigate(`/result`, { state: { result } });
+      // Navigate to detailed result page with scan ID for refresh resilience
+      navigate(`/result?id=${encodeURIComponent(result.id)}`, { state: { result } });
     } catch (err: any) {
       setIsScanning(false);
       showToast(err.message || 'Live verification is currently unavailable. Please try again.', 'error');
@@ -160,7 +160,7 @@ export const TextScanPage: React.FC = () => {
             <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-2">
               <div className="text-xs text-slate-400 flex items-center gap-1.5">
                 <Info className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-                <span>Real-time search & Gemini grounding evaluates evidence into TRUE, FALSE, or UNVERIFIED.</span>
+                <span>Multilingual web retrieval & Gemini grounding evaluates claims into TRUE, FALSE, PARTLY TRUE, MISLEADING, or UNVERIFIED.</span>
               </div>
 
               <button

@@ -1,111 +1,92 @@
 import 'dotenv/config';
 import { geminiClient } from './geminiClient.js';
+import {
+  getActiveImageClaimContext,
+  verifyImageClaimWithContext,
+  type ImageClaimContext,
+} from './imageClaimVerifier.js';
+import type {
+  AiAnalysisStatus,
+  ClaimClassificationStatus,
+  ConfirmationLevel,
+  EvidenceStance,
+  ForensicSignal,
+  StatementCategory,
+  TemporalClassification,
+  VerifiedSource,
+  VerificationVerdict,
+  VerificationVerdictLabel,
+} from '../../src/types/index.js';
 
-export interface VerifiedSource {
-  name: string;
-  url: string;
-  domain?: string;
-  pubDate?: string;
-  reliability: number;
-  snippet?: string;
-  /** Extracted page content used for verification; titles are metadata only. */
-  evidenceText?: string;
-  relevanceScore?: number;
-}
-
-export interface VerificationSignal {
-  name: string;
-  status: 'passed' | 'failed' | 'warning';
-  score: number;
-  detail: string;
-}
-
-export type VerificationVerdict =
-  | 'TRUE'
-  | 'FALSE'
-  | 'PARTLY_TRUE'
-  | 'MISLEADING'
-  | 'UNVERIFIED';
-
-export type VerificationVerdictLabel =
-  | 'TRUE / SUPPORTED'
-  | 'FALSE / CONTRADICTED'
-  | 'PARTLY TRUE'
-  | 'MISLEADING / OUT OF CONTEXT'
-  | 'UNVERIFIED / INSUFFICIENT EVIDENCE'
-  | "YES, IT'S TRUE"
-  | "NO, IT'S NOT TRUE"
-  | 'NOT ENOUGH EVIDENCE';
-
-export type ClaimStatus =
-  | 'CURRENTLY_SUPPORTED'
-  | 'HISTORICAL_OUTDATED'
-  | 'OFFICIALLY_SCHEDULED_FUTURE'
-  | 'FALSE_CONTRADICTED'
-  | 'PARTLY_TRUE'
-  | 'MISLEADING_WRONG_CONTEXT'
-  | 'UNVERIFIED_INSUFFICIENT_EVIDENCE'
-  | 'SUPPORTED'
-  | 'CONTRADICTED'
-  | 'INSUFFICIENT_EVIDENCE'
-  | 'NO_CLAIM_DETECTED';
-
-export type ClaimStatusLabel =
-  | 'CURRENTLY SUPPORTED'
-  | 'HISTORICAL / OUTDATED'
-  | 'OFFICIALLY SCHEDULED / FUTURE'
-  | 'FALSE / CONTRADICTED'
-  | 'PARTLY TRUE'
-  | 'MISLEADING / OUT OF CONTEXT'
-  | 'MISLEADING / WRONG CONTEXT'
-  | 'UNVERIFIED / INSUFFICIENT EVIDENCE'
-  | 'TRUE / SUPPORTED'
-  | "YES, IT'S TRUE"
-  | "NO, IT'S NOT TRUE"
-  | 'NOT ENOUGH EVIDENCE';
+export type { VerifiedSource, VerificationVerdict, VerificationVerdictLabel };
+export type VerificationSignal = ForensicSignal;
+export type ClaimStatus = ClaimClassificationStatus;
+export type ClaimStatusLabel = string;
 
 export interface EvidenceEvaluationResult {
   verdict: VerificationVerdict;
   verdictLabel: VerificationVerdictLabel;
   claimStatus: ClaimStatus;
   claimStatusLabel: ClaimStatusLabel;
+  detectedLanguage?: string;
+  statementType?: StatementCategory;
+  temporalClassification?: TemporalClassification;
+  confirmationLevel?: ConfirmationLevel;
   timeline?: {
     eventDate?: string;
     publicationDate?: string;
     currentStatus?: string;
     temporalStatus?: 'past' | 'current' | 'future' | 'unknown';
+    temporalClassification?: TemporalClassification;
+    confirmationLevel?: ConfirmationLevel;
   };
-  score: number;
-  confidence: number;
+  score?: number;
+  confidence?: number;
+  scoreUnavailableReason?: string;
   directAnswer?: string;
   reasoning?: string;
   explanation: string;
+  supportingIndices?: number[];
+  contradictingIndices?: number[];
+  contextualIndices?: number[];
+  evidenceLimitations?: string[];
 }
 
 export interface RealtimeVerificationOutput {
   verdict: VerificationVerdict;
   verdictLabel: VerificationVerdictLabel;
   claimStatus?: ClaimStatus;
-  claimStatusLabel?: ClaimStatusLabel | string;
+  claimStatusLabel?: ClaimStatusLabel;
+  detectedLanguage?: string;
+  statementType?: StatementCategory;
+  temporalClassification?: TemporalClassification;
+  confirmationLevel?: ConfirmationLevel;
   timeline?: {
     eventDate?: string;
     publicationDate?: string;
     currentStatus?: string;
     temporalStatus?: 'past' | 'current' | 'future' | 'unknown';
+    temporalClassification?: TemporalClassification;
+    confirmationLevel?: ConfirmationLevel;
   };
-  score: number;
-  confidence: number;
+  score?: number;
+  confidence?: number;
+  scoreUnavailableReason?: string;
   directAnswer?: string;
   reasoning?: string;
-  queryType?: 'question' | 'claim';
+  queryType?: 'question' | 'claim' | string;
   explanation: string;
   claim: string;
   originalClaim: string;
   isLiveWebVerified: boolean;
   searchTimestamp: string;
-  aiAnalysisStatus?: 'SUCCESS' | 'QUOTA_EXHAUSTED' | 'RATE_LIMIT_TRANSIENT' | 'INVALID_API_KEY' | 'UNAVAILABLE' | 'SKIPPED';
+  aiAnalysisStatus?: AiAnalysisStatus;
   aiNotice?: string;
+  evidenceLimitations?: string[];
   signals: VerificationSignal[];
+  supportingEvidence: VerifiedSource[];
+  contradictingEvidence: VerifiedSource[];
+  contextualEvidence: VerifiedSource[];
   sources: VerifiedSource[];
 }
 
@@ -124,11 +105,160 @@ const ACCREDITED_NEWS_DOMAINS = [
   'forbes.com', 'wsj.com', 'nytimes.com', 'theguardian.com', 'wikipedia.org',
   'espncricinfo.com', 'cricinfo.com', 'cricbuzz.com', 'britannica.com',
   'snopes.com', 'factcheck.org', 'politifact.com', 'altnews.in', 'boomlive.in',
+  'eenadu.net', 'sakshi.com', 'andhrajyothy.com', 'telanganatoday.com', 'dinamalar.com',
 ];
+
+// ─── Multilingual & Romanized Telugu Understanding ──────────────────────────
+const ROMANIZED_TELUGU_MARKERS = new Set([
+  'ayyadu', 'ayyaru', 'ayindi', 'ayindhi', 'avuthadu', 'avutundi', 'avuthundi', 'avutaru',
+  'undhi', 'undi', 'unnaru', 'unna', 'unnadi', 'ledu', 'ledhu', 'leru', 'kadu', 'kaadu',
+  'chepparu', 'cheppadu', 'cheppindi', 'cheppindhi', 'gelichindi', 'gelichadu', 'gelicharu',
+  'kottindi', 'kottadu', 'kottaru', 'annaru', 'annadu', 'annadhi', 'pettaru', 'pettadu',
+  'vachindi', 'vachadu', 'vacharu', 'poyindi', 'poyadu', 'poyaru', 'jarigindi', 'jarigindhi',
+  'repu', 'ninna', 'eeroju', 'eroju', 'entha', 'ela', 'enduku', 'evaru', 'ekkada',
+  'chala', 'chaala', 'manchi', 'gurinchi', 'kosam', 'ippudu', 'appudu', 'kaani', 'kani',
+  'mariyu', 'selavu', 'selavulu', 'varshalu', 'prabhutvam', 'nijama', 'nijam', 'abaddam',
+  'abaddham', 'inka', 'malli', 'emiti', 'enti', 'ante', 'antey', 'chestunnaru', 'chestaru',
+  'icharu', 'ichadu', 'teesukunnaru', 'marcharu', 'aagipoyindi',
+]);
+
+const ROMANIZED_TELUGU_TO_ENGLISH: Record<string, string> = {
+  ayyadu: 'became',
+  ayindi: 'became happened',
+  ayyaru: 'became',
+  avuthadu: 'will become',
+  avutundi: 'will happen',
+  avuthundi: 'will happen',
+  gelichindi: 'won',
+  gelichadu: 'won',
+  gelicharu: 'won',
+  kottindi: 'crossed scored',
+  chepparu: 'announced said',
+  annaru: 'said announced',
+  selavu: 'holiday',
+  selavulu: 'holidays',
+  varshalu: 'heavy rains',
+  prabhutvam: 'government',
+  repu: 'tomorrow',
+  ninna: 'yesterday',
+  eeroju: 'today',
+  eroju: 'today',
+  nijama: 'is it true',
+  ledu: 'no not',
+  kadu: 'not',
+  kaadu: 'not',
+  undhi: 'is there',
+  undi: 'is there',
+};
+
+const COMMON_ABBREVIATIONS: Record<string, string> = {
+  DC: 'Delhi Capitals',
+  RCB: 'Royal Challengers Bengaluru',
+  CSK: 'Chennai Super Kings',
+  MI: 'Mumbai Indians',
+  SRH: 'Sunrisers Hyderabad',
+  KKR: 'Kolkata Knight Riders',
+  RR: 'Rajasthan Royals',
+  PBKS: 'Punjab Kings',
+  LSG: 'Lucknow Super Giants',
+  GT: 'Gujarat Titans',
+  PM: 'Prime Minister',
+  CM: 'Chief Minister',
+  IPL: 'Indian Premier League',
+  ISRO: 'ISRO Indian Space Research Organisation',
+  RBI: 'Reserve Bank of India',
+  WHO: 'World Health Organization',
+};
+
+export interface LanguageDetectionResult {
+  primaryLanguage: string;
+  scriptType: 'telugu' | 'tamil' | 'hindi' | 'latin' | 'mixed';
+  isRomanizedTelugu: boolean;
+  isMixed: boolean;
+  rssEdition: 'te' | 'ta' | 'hi' | 'en';
+}
+
+export function detectInputLanguage(text: string): LanguageDetectionResult {
+  const hasTelugu = /[\u0C00-\u0C7F]/.test(text);
+  const hasTamil = /[\u0B80-\u0BFF]/.test(text);
+  const hasHindi = /[\u0900-\u097F]/.test(text);
+  const hasLatin = /[A-Za-z]/.test(text);
+
+  const scriptCount = [hasTelugu, hasTamil, hasHindi, hasLatin].filter(Boolean).length;
+  const tokens = text
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+    .split(/\s+/)
+    .filter(Boolean);
+
+  const teluguRomanHits = tokens.filter((t) => ROMANIZED_TELUGU_MARKERS.has(t)).length;
+  const isRomanizedTelugu = !hasTelugu && teluguRomanHits >= 1;
+
+  if (hasTelugu) {
+    return {
+      primaryLanguage: hasLatin ? 'Mixed (Telugu + English)' : 'Telugu',
+      scriptType: hasLatin ? 'mixed' : 'telugu',
+      isRomanizedTelugu: false,
+      isMixed: hasLatin,
+      rssEdition: 'te',
+    };
+  }
+  if (hasTamil) {
+    return {
+      primaryLanguage: hasLatin ? 'Mixed (Tamil + English)' : 'Tamil',
+      scriptType: hasLatin ? 'mixed' : 'tamil',
+      isRomanizedTelugu: false,
+      isMixed: hasLatin,
+      rssEdition: 'ta',
+    };
+  }
+  if (hasHindi) {
+    return {
+      primaryLanguage: hasLatin ? 'Mixed (Hindi + English)' : 'Hindi',
+      scriptType: hasLatin ? 'mixed' : 'hindi',
+      isRomanizedTelugu: false,
+      isMixed: hasLatin,
+      rssEdition: 'hi',
+    };
+  }
+  if (isRomanizedTelugu) {
+    return {
+      primaryLanguage: tokens.length > teluguRomanHits + 1 ? 'Mixed (Romanized Telugu + English)' : 'Romanized Telugu',
+      scriptType: 'latin',
+      isRomanizedTelugu: true,
+      isMixed: tokens.length > teluguRomanHits + 1,
+      rssEdition: 'en',
+    };
+  }
+  return {
+    primaryLanguage: scriptCount > 1 ? 'Mixed' : 'English',
+    scriptType: 'latin',
+    isRomanizedTelugu: false,
+    isMixed: scriptCount > 1,
+    rssEdition: 'en',
+  };
+}
+
+export function expandMultilingualKeywords(text: string, lang: LanguageDetectionResult): string {
+  const words = text.split(/\s+/).filter(Boolean);
+  const expanded: string[] = [];
+  for (const raw of words) {
+    const cleanAlpha = raw.replace(/[^\p{L}\p{N}]/gu, '');
+    const lower = cleanAlpha.toLowerCase();
+    if (lang.isRomanizedTelugu && ROMANIZED_TELUGU_TO_ENGLISH[lower]) {
+      expanded.push(ROMANIZED_TELUGU_TO_ENGLISH[lower]);
+    } else if (COMMON_ABBREVIATIONS[cleanAlpha]) {
+      expanded.push(COMMON_ABBREVIATIONS[cleanAlpha]);
+    } else {
+      expanded.push(raw);
+    }
+  }
+  return expanded.join(' ');
+}
 
 // ─── Utility helpers ─────────────────────────────────────────────────────────
 
-function extractDomain(urlStr: string): string {
+export function extractDomain(urlStr: string): string {
   try {
     const parsed = new URL(urlStr);
     return parsed.hostname.replace(/^www\./, '').toLowerCase();
@@ -137,12 +267,12 @@ function extractDomain(urlStr: string): string {
   }
 }
 
-function calculateSourceReliability(sourceName: string, url: string): number {
+export function calculateSourceReliability(sourceName: string, url: string): number {
   const domain = extractDomain(url);
   const nameLower = (sourceName || '').toLowerCase();
-  if (OFFICIAL_GOV_DOMAINS.some(d => domain.endsWith(d) || domain.includes('.' + d))) return 99;
-  if (ACCREDITED_NEWS_DOMAINS.some(d => domain.includes(d) || nameLower.includes(d.split('.')[0]))) return 95;
-  if (/reuters|associated press|bbc|pti|the hindu|indian express|times of india|ndtv|bloomberg|forbes|wikipedia|guardian|britannica|snopes|factcheck|politifact/i.test(nameLower)) return 94;
+  if (OFFICIAL_GOV_DOMAINS.some((d) => domain.endsWith(d) || domain.includes('.' + d))) return 99;
+  if (ACCREDITED_NEWS_DOMAINS.some((d) => domain.includes(d) || nameLower.includes(d.split('.')[0]))) return 95;
+  if (/reuters|associated press|bbc|pti|the hindu|indian express|times of india|ndtv|bloomberg|forbes|wikipedia|guardian|britannica|snopes|factcheck|politifact|eenadu|sakshi/i.test(nameLower)) return 94;
   return 85;
 }
 
@@ -162,7 +292,7 @@ export function decodeHtmlEntities(str: string): string {
     .trim();
 }
 
-function cleanSearchQuery(raw: string): string {
+export function cleanSearchQuery(raw: string): string {
   return raw
     .replace(/['\u201C\u201D\u2018\u2019]/gu, ' ')
     .replace(/[^\p{L}\p{N}\s\u20B9$\u20AC\xA3%.-]/gu, ' ')
@@ -174,11 +304,12 @@ function cleanSearchQuery(raw: string): string {
 export async function searchDDG(query: string): Promise<VerifiedSource[]> {
   try {
     const cleanQ = cleanSearchQuery(query);
+    if (!cleanQ) return [];
     const encoded = encodeURIComponent(cleanQ);
     const res = await fetch(`https://html.duckduckgo.com/html/?q=${encoded}`, {
       headers: {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
         'Accept-Language': 'en-US,en;q=0.9',
       },
       signal: AbortSignal.timeout(7000),
@@ -193,13 +324,16 @@ export async function searchDDG(query: string): Promise<VerifiedSource[]> {
     for (let i = 1; i < resultBlocks.length; i++) {
       const block = resultBlocks[i];
       const titleMatch = block.match(/<a[^>]*class="[^"]*result__a[^"]*"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/i);
-      const snippetMatch = block.match(/<a[^>]*class="[^"]*result__snippet[^"]*"[^>]*>([\s\S]*?)<\/a>/i) ||
+      const snippetMatch =
+        block.match(/<a[^>]*class="[^"]*result__snippet[^"]*"[^>]*>([\s\S]*?)<\/a>/i) ||
         block.match(/class="[^"]*result__snippet[^"]*"[^>]*>([\s\S]*?)<\/span>/i);
 
       if (titleMatch) {
         let rawUrl = titleMatch[1];
         if (rawUrl.includes('uddg=')) {
-          try { rawUrl = decodeURIComponent(rawUrl.split('uddg=')[1].split('&')[0]); } catch { }
+          try {
+            rawUrl = decodeURIComponent(rawUrl.split('uddg=')[1].split('&')[0]);
+          } catch {}
         } else if (rawUrl.startsWith('//')) {
           rawUrl = 'https:' + rawUrl;
         }
@@ -210,10 +344,12 @@ export async function searchDDG(query: string): Promise<VerifiedSource[]> {
         if (title && rawUrl.startsWith('http') && !rawUrl.includes('duckduckgo.com')) {
           results.push({
             name: title,
+            headline: title,
             url: rawUrl,
             domain: extractDomain(rawUrl),
             reliability: calculateSourceReliability(title, rawUrl),
             snippet: snippet || title,
+            contentInspected: false,
           });
         }
       }
@@ -224,12 +360,26 @@ export async function searchDDG(query: string): Promise<VerifiedSource[]> {
   }
 }
 
-// ─── 2. LIVE SEARCH: Google News RSS ─────────────────────────────────────────
-export async function searchGoogleNews(query: string): Promise<VerifiedSource[]> {
+// ─── 2. LIVE SEARCH: Google News RSS (English + Regional Languages) ──────────
+export async function searchGoogleNews(
+  query: string,
+  edition: 'en' | 'te' | 'ta' | 'hi' = 'en'
+): Promise<VerifiedSource[]> {
   try {
     const cleanQ = cleanSearchQuery(query);
+    if (!cleanQ) return [];
     const encoded = encodeURIComponent(cleanQ);
-    const res = await fetch(`https://news.google.com/rss/search?q=${encoded}&hl=en-IN&gl=IN&ceid=IN:en`, {
+
+    const localeParam =
+      edition === 'te'
+        ? 'hl=te&gl=IN&ceid=IN:te'
+        : edition === 'ta'
+          ? 'hl=ta&gl=IN&ceid=IN:ta'
+          : edition === 'hi'
+            ? 'hl=hi&gl=IN&ceid=IN:hi'
+            : 'hl=en-IN&gl=IN&ceid=IN:en';
+
+    const res = await fetch(`https://news.google.com/rss/search?q=${encoded}&${localeParam}`, {
       headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' },
       signal: AbortSignal.timeout(6000),
     });
@@ -244,6 +394,7 @@ export async function searchGoogleNews(query: string): Promise<VerifiedSource[]>
       const titleMatch = item.match(/<title>([\s\S]*?)<\/title>/);
       const linkMatch = item.match(/<link>([\s\S]*?)<\/link>/) || item.match(/<guid[^>]*>([\s\S]*?)<\/guid>/);
       const pubDateMatch = item.match(/<pubDate>([\s\S]*?)<\/pubDate>/);
+      const descMatch = item.match(/<description>([\s\S]*?)<\/description>/);
       const sourceMatch = item.match(/<source[^>]*>([\s\S]*?)<\/source>/);
 
       if (titleMatch && linkMatch) {
@@ -251,14 +402,19 @@ export async function searchGoogleNews(query: string): Promise<VerifiedSource[]>
         const link = linkMatch[1].trim();
         const sourceName = sourceMatch ? decodeHtmlEntities(sourceMatch[1]) : 'Google News';
         const pubDate = pubDateMatch ? pubDateMatch[1].trim() : '';
+        const desc = descMatch ? decodeHtmlEntities(descMatch[1]) : '';
+        const snippet = desc && desc.length > title.length ? desc : title;
+
         sources.push({
           name: title,
+          headline: title,
           url: link,
-          domain: 'news.google.com',
+          domain: extractDomain(link) === 'news.google.com' ? sourceName.toLowerCase().replace(/\s+/g, '') : extractDomain(link),
           pubDate: pubDate || undefined,
           reliability: calculateSourceReliability(sourceName, link),
-          snippet: title,
-          evidenceText: title,
+          snippet,
+          evidenceText: snippet,
+          contentInspected: false,
         });
       }
     }
@@ -279,9 +435,12 @@ interface WikiSearchQueryData {
 
 interface WikiPageQueryData {
   query?: {
-    pages?: Record<string, {
-      extract?: string;
-    }>;
+    pages?: Record<
+      string,
+      {
+        extract?: string;
+      }
+    >;
   };
 }
 
@@ -291,7 +450,7 @@ interface WikiSummaryData {
 
 type WikiOpenSearchData = [string, string[], string[], string[]];
 
-// ─── 3. LIVE SEARCH: Wikipedia — Full-Text MediaWiki Search + Summary + Lead Section ──────
+// ─── 3. LIVE SEARCH: Wikipedia — Full-Text MediaWiki Search + Summary ────────
 export async function searchWikipediaWithSummary(query: string): Promise<VerifiedSource[]> {
   try {
     const cleanQ = cleanSearchQuery(query);
@@ -302,7 +461,6 @@ export async function searchWikipediaWithSummary(query: string): Promise<Verifie
     const results: VerifiedSource[] = [];
     const seenTitles = new Set<string>();
 
-    // 1. MediaWiki Full-Text Search API (searches body of all Wikipedia articles)
     try {
       const searchRes = await fetch(
         `https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encoded}&srlimit=4&format=json`,
@@ -318,8 +476,8 @@ export async function searchWikipediaWithSummary(query: string): Promise<Verifie
             const snippet = decodeHtmlEntities(item.snippet || '');
             const pageUrl = `https://en.wikipedia.org/wiki/${encodeURIComponent(title.replace(/\s+/g, '_'))}`;
 
-            // Fetch comprehensive plain-text extract for the article
             let extract = snippet;
+            let contentInspected = false;
             try {
               const fullRes = await fetch(
                 `https://en.wikipedia.org/w/api.php?action=query&titles=${encodeURIComponent(title)}&prop=extracts&explaintext=true&format=json`,
@@ -331,12 +489,12 @@ export async function searchWikipediaWithSummary(query: string): Promise<Verifie
                 const firstPage = Object.values(pages)[0];
                 if (firstPage?.extract && firstPage.extract.length > 50) {
                   extract = decodeHtmlEntities(firstPage.extract).slice(0, 8000);
+                  contentInspected = true;
                 }
               }
-            } catch { }
+            } catch {}
 
-            // If query API didn't return text, try summary REST API
-            if (extract.length <= snippet.length) {
+            if (!contentInspected) {
               try {
                 const sumRes = await fetch(
                   `https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(title.replace(/\s+/g, '_'))}`,
@@ -346,25 +504,27 @@ export async function searchWikipediaWithSummary(query: string): Promise<Verifie
                   const sumData = (await sumRes.json()) as WikiSummaryData;
                   if (sumData.extract && sumData.extract.length > extract.length) {
                     extract = decodeHtmlEntities(sumData.extract);
+                    contentInspected = true;
                   }
                 }
-              } catch { }
+              } catch {}
             }
 
             results.push({
               name: decodeHtmlEntities(title) + ' - Wikipedia',
+              headline: decodeHtmlEntities(title),
               url: pageUrl,
               domain: 'en.wikipedia.org',
               snippet: snippet || extract.slice(0, 300),
               evidenceText: extract,
               reliability: 96,
+              contentInspected,
             });
           }
         }
       }
-    } catch { }
+    } catch {}
 
-    // 2. Opensearch title prefix fallback
     if (results.length === 0) {
       try {
         const openRes = await fetch(
@@ -382,14 +542,16 @@ export async function searchWikipediaWithSummary(query: string): Promise<Verifie
             seenTitles.add(title.toLowerCase());
             results.push({
               name: decodeHtmlEntities(title) + ' - Wikipedia',
+              headline: decodeHtmlEntities(title),
               url: pageUrl,
               domain: 'en.wikipedia.org',
               snippet: decodeHtmlEntities(title),
               reliability: 94,
+              contentInspected: false,
             });
           }
         }
-      } catch { }
+      } catch {}
     }
 
     return results;
@@ -398,7 +560,7 @@ export async function searchWikipediaWithSummary(query: string): Promise<Verifie
   }
 }
 
-// ─── 4. Generic Entity Extraction ────────────────────────────────────────────
+// ─── 4. Generic Entity Extraction (Latin + Unicode + Abbreviations) ─────────
 export function extractEntities(text: string): string[] {
   const entities: string[] = [];
 
@@ -415,13 +577,23 @@ export function extractEntities(text: string): string[] {
   while ((m = singleWordRegex.exec(text)) !== null) {
     const ent = m[1].trim();
     const isStopWord = /^(The|This|That|What|When|Where|Which|Why|How|Yesterday|Today|Tomorrow|Yes|No|Not|Who|Whom|Whose|Did|Does|Was|Were|Are|Has|Have|Had|Will|Can|Could|Should|Would|And|For|With|From|Into|About|After|Before|Between|Under|Over|City|State|Country|Capital|President|Prime|Minister|Leader|Founder|Creator|Author|Director|Ocean|Sea|River|Lake|Island|Day|Year|Month)$/i.test(ent);
-    if (!isStopWord && !entities.some(e => e.toLowerCase().includes(ent.toLowerCase()))) {
+    if (!isStopWord && !entities.some((e) => e.toLowerCase().includes(ent.toLowerCase()))) {
       if (!entities.includes(ent)) entities.push(ent);
+    }
+    if (COMMON_ABBREVIATIONS[ent] && !entities.includes(COMMON_ABBREVIATIONS[ent])) {
+      entities.push(COMMON_ABBREVIATIONS[ent]);
+    }
+  }
+
+  // Also capture non-Latin script tokens (Telugu, Tamil, Hindi) so multilingual claims retain entity keywords
+  const nonLatinTokens = text.match(/[\u0900-\u097F\u0B80-\u0BFF\u0C00-\u0C7F]{2,}/g) || [];
+  for (const tok of nonLatinTokens) {
+    if (!entities.includes(tok)) {
+      entities.push(tok);
     }
   }
 
   if (entities.length === 0) {
-    // Fallback: match institution, geographic, or proper nouns from lowercase input
     const instRegex = /\b([a-z0-9]+(?:\s+[a-z0-9]+)*\s+(?:college|university|institute|school|hospital|temple|stadium|airport|bank|board))\b/gi;
     let im;
     while ((im = instRegex.exec(text)) !== null) {
@@ -468,7 +640,7 @@ export function extractProposition(claim: string): FactualProposition {
   return { type: 'generic', entities };
 }
 
-// ─── 6. Generic Claim Component Decomposition ────────────────────────────────
+// ─── 6. Generic Claim Component Decomposition & Temporal Classifier ──────────
 export interface RoleAssertion {
   person: string;
   role: string;
@@ -485,12 +657,89 @@ export interface ClaimComponents {
   qualifiers: string[];
 }
 
+export function classifyStatementAndTemporal(claim: string): {
+  statementType: StatementCategory;
+  temporalClassification: TemporalClassification;
+  temporalStatus: 'past' | 'current' | 'future' | 'unknown';
+  isOpinion: boolean;
+  isPrediction: boolean;
+  isFutureScheduled: boolean;
+  isRumour: boolean;
+  isHistorical: boolean;
+} {
+  const lower = claim.toLowerCase();
+  const currentYear = new Date().getFullYear();
+
+  const years = (lower.match(/\b(19\d{2}|20\d{2})\b/g) || []).map((y) => Number(y));
+  const hasFutureYear = years.some((y) => y > currentYear);
+  const hasPastYear = years.some((y) => y < currentYear);
+
+  const isQuestion = isQuestionInput(claim);
+  const isOpinion =
+    /\b(?:best\s+ever|worst\s+ever|greatest\s+of\s+all\s+time|most\s+beautiful|in\s+my\s+opinion|i\s+think|i\s+believe|should\s+be|deserves\s+to\s+win)\b/i.test(lower);
+  const isRumour =
+    /\b(?:rumou?r|unconfirmed|viral\s+buzz|allegedly|speculated|grapevine|gossip|leaked\s+buzz)\b/i.test(lower);
+  const isFutureScheduledPhrase =
+    /\b(?:officially\s+scheduled|will\s+host|will\s+co-host|set\s+to\s+take\s+place|scheduled\s+for|confirmed\s+host|officially\s+announced\s+for)\b/i.test(lower);
+  const isPredictionPhrase =
+    /\b(?:will\s+(?:win|become|be\s+crowned|beat|cross|reach|break)|expected\s+to|predicted\s+to|likely\s+to|forecast|projected\s+to|avuthadu|avutundi|avuthundi)\b/i.test(lower);
+
+  const isPrediction = (isPredictionPhrase || (hasFutureYear && /\bwill\b/i.test(lower))) && !isFutureScheduledPhrase;
+  const isFutureScheduled = isFutureScheduledPhrase || (hasFutureYear && /\b(?:olympics|world cup|scheduled|host)\b/i.test(lower) && !isPredictionPhrase);
+  const isHistorical = hasPastYear || /\b(?:former|formerly|was\s+the|served\s+as|in\s+history|ancient)\b/i.test(lower);
+
+  let temporalClassification: TemporalClassification = 'UNKNOWN';
+  let temporalStatus: 'past' | 'current' | 'future' | 'unknown' = 'unknown';
+
+  if (isRumour) {
+    temporalClassification = 'RUMOUR';
+    temporalStatus = 'current';
+  } else if (isFutureScheduled) {
+    temporalClassification = 'FUTURE_SCHEDULED';
+    temporalStatus = 'future';
+  } else if (isPrediction) {
+    temporalClassification = 'PREDICTION_SPECULATION';
+    temporalStatus = 'future';
+  } else if (/\b(?:officially\s+confirmed|official\s+confirmation)\b/i.test(lower)) {
+    temporalClassification = 'OFFICIAL_CONFIRMATION';
+    temporalStatus = hasFutureYear ? 'future' : 'current';
+  } else if (/\b(?:announced|announces|announcement)\b/i.test(lower)) {
+    temporalClassification = 'ANNOUNCEMENT';
+    temporalStatus = hasFutureYear ? 'future' : 'current';
+  } else if (isHistorical) {
+    temporalClassification = 'HISTORICAL_EVENT';
+    temporalStatus = 'past';
+  } else if (/\b(?:today|currently|now|recently|breaking|this\s+week|this\s+month|ayyadu|ayindi|gelichindi)\b/i.test(lower)) {
+    temporalClassification = 'CURRENT_EVENT';
+    temporalStatus = 'current';
+  }
+
+  let statementType: StatementCategory = 'FACTUAL_CLAIM';
+  if (isOpinion) statementType = 'OPINION';
+  else if (isRumour) statementType = 'RUMOUR';
+  else if (isFutureScheduled) statementType = 'FUTURE_SCHEDULED';
+  else if (isPrediction) statementType = 'PREDICTION';
+  else if (isHistorical) statementType = 'HISTORICAL_CLAIM';
+  else if (isQuestion) statementType = 'DIRECT_QUESTION';
+  else if (temporalClassification === 'CURRENT_EVENT') statementType = 'CURRENT_EVENT';
+
+  return {
+    statementType,
+    temporalClassification,
+    temporalStatus,
+    isOpinion,
+    isPrediction,
+    isFutureScheduled,
+    isRumour,
+    isHistorical,
+  };
+}
+
 export function extractClaimComponents(claim: string): ClaimComponents {
   const text = claim.trim();
   const textLower = text.toLowerCase();
   const entities = extractEntities(text);
 
-  // Numerical values
   const numericalValues: string[] = [];
   const numRegex = /(?:\u20B9|\$|\u20AC|\xA3|rs\.?|inr|usd)?\s*(\d+(?:[.,]\d+)?)\s*(?:cr|crore|crores|k|m|million|billion|b|lakh|lakhs|%|percent)?/gi;
   let nMatch;
@@ -501,34 +750,29 @@ export function extractClaimComponents(claim: string): ClaimComponents {
     }
   }
 
-  // Temporal values
   const temporalValues: string[] = [];
   const yearMatch = textLower.match(/\b(19\d{2}|20\d{2})\b/g);
-  if (yearMatch) for (const y of yearMatch) { if (!temporalValues.includes(y)) temporalValues.push(y); }
+  if (yearMatch) for (const y of yearMatch) if (!temporalValues.includes(y)) temporalValues.push(y);
   const dateMatch = textLower.match(/\b(\d{1,2}\s+(?:january|february|march|april|may|june|july|august|september|october|november|december)(?:\s+\d{2,4})?)\b/i);
   if (dateMatch) temporalValues.push(dateMatch[1]);
-  const relMatch = textLower.match(/\b(yesterday|today|last week|last month|this year|currently|now|recently)\b/i);
+  const relMatch = textLower.match(/\b(yesterday|today|last week|last month|this year|currently|now|recently|repu|ninna|eeroju)\b/i);
   if (relMatch) temporalValues.push(relMatch[1]);
 
-  // Action predicate
-  const actionRegex = /\b(won|lost|defeated|beat|topped|ranked|founded|created|started|established|invented|discovered|sank|died|killed|married|appointed|resigned|elected|launched|built|acquired|bought|sold|crossed|earned|collected|announced|achieved|scored|completed|signed|joined|left|fired|hired|merged|released|published|directed|produced|starred|acted|received|awarded|banned|blocked|suspended|withdrew|quit|retired)\b/i;
+  const actionRegex = /\b(won|lost|defeated|beat|topped|ranked|founded|created|started|established|invented|discovered|sank|died|killed|married|appointed|resigned|elected|launched|built|acquired|bought|sold|crossed|earned|collected|announced|achieved|scored|completed|signed|joined|left|fired|hired|merged|released|published|directed|produced|starred|acted|received|awarded|banned|blocked|suspended|withdrew|quit|retired|ayyadu|avuthadu|gelichindi|kottindi)\b/i;
   const aMatch = textLower.match(actionRegex);
   const actionPredicate = aMatch ? aMatch[1].toLowerCase() : undefined;
 
-  // Role assertion
   let roleAssertion: RoleAssertion | undefined;
   const roleMatch = text.match(/\b([A-Z][a-z]+(?:\s+[A-Z][a-z]+)*)\s+(?:is|was|became|serves as|acts as|appointed as)\s+(?:the\s+)?([a-z\s]+?)\s+of\s+([A-Z0-9][a-z0-9]+(?:\s+[A-Z0-9][a-z0-9]+)*)\b/i);
   if (roleMatch) {
     roleAssertion = { person: roleMatch[1].trim(), role: roleMatch[2].trim(), organization: roleMatch[3].trim() };
   }
 
-  // Relational target
   const relRegex = /\b(against|vs\.?|versus|with|by|from|to)\s+([a-z0-9\s]+?)(?:\s+(?:in|at|on|for|during|final|semi-final|match)|$)/i;
   const rMatch = textLower.match(relRegex);
   let relationalTarget: string | undefined;
   if (rMatch) relationalTarget = rMatch[2].trim().replace(/^(the|a|an)\s+/i, '');
 
-  // Qualifiers
   const qualifiers: string[] = [];
   if (/\bfinal\b/i.test(textLower)) qualifiers.push('final');
   if (/\bsemi[- ]?final\b/i.test(textLower)) qualifiers.push('semi-final');
@@ -549,7 +793,7 @@ export function extractClaimComponents(claim: string): ClaimComponents {
   return { entities, actionPredicate, roleAssertion, numericalValues, temporalValues, relationalTarget, qualifiers };
 }
 
-// ─── 7. Source Relevance Scoring ─────────────────────────────────────────────
+// ─── 7. Unicode-Aware Source Relevance Scoring ──────────────────────────────
 function calculateSourceRelevance(source: VerifiedSource, claim: string, components: ClaimComponents): number {
   const text = `${source.evidenceText || ''} ${source.snippet || ''} ${source.name || ''}`.toLowerCase();
 
@@ -558,25 +802,25 @@ function calculateSourceRelevance(source: VerifiedSource, claim: string, compone
     'new', 'has', 'have', 'had', 'was', 'were', 'will', 'be', 'this', 'that', 'from', 'day',
     'its', 'their', 'they', 'what', 'when', 'who', 'where', 'why', 'how', 'did', 'does', 'do',
     'current', 'date', 'tell', 'me', 'about', 'can', 'could', 'would', 'should', 'there',
+    ...ROMANIZED_TELUGU_MARKERS,
   ]);
 
-  const claimWords = claim.toLowerCase()
-    .replace(/[^\w\s]/g, ' ')
+  const claimWords = claim
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
     .split(/\s+/)
-    .filter(w => w.length > 2 && !stopWords.has(w));
+    .filter((w) => w.length > 1 && !stopWords.has(w));
 
-  // Anchor terms: distinctive subject keywords (proper nouns, institutions, key subjects)
   const genericWords = new Set([
     'announced', 'offically', 'officially', 'students', 'college', 'university', 'people', 'government',
     'against', 'between', 'during', 'country', 'report', 'reports', 'claimed', 'claims', 'update', 'status',
   ]);
-  const anchorTerms = claimWords.filter(w => w.length >= 4 && !/^\d+$/.test(w) && !genericWords.has(w));
+  const anchorTerms = claimWords.filter((w) => w.length >= 4 && !/^\d+$/.test(w) && !genericWords.has(w));
 
-  // If the claim contains specific anchor subjects (e.g. "saveetha", "chandrayaan", "michaung"), the source MUST contain at least one anchor term
   if (anchorTerms.length > 0) {
-    const anchorHits = anchorTerms.filter(term => text.includes(term)).length;
+    const anchorHits = anchorTerms.filter((term) => text.includes(term)).length;
     if (anchorHits === 0) {
-      return 0; // Completely irrelevant topic
+      return 0; // Unrelated topic
     }
   }
 
@@ -587,7 +831,7 @@ function calculateSourceRelevance(source: VerifiedSource, claim: string, compone
   }
   const entityCoverage = components.entities.length ? Math.min(1, entityHits / components.entities.length) : 0;
 
-  const wordHits = claimWords.filter(w => text.includes(w)).length;
+  const wordHits = claimWords.filter((w) => text.includes(w)).length;
   const wordCoverage = claimWords.length ? Math.min(1, wordHits / claimWords.length) : 0;
 
   const predicateTerms = [
@@ -598,108 +842,140 @@ function calculateSourceRelevance(source: VerifiedSource, claim: string, compone
     ...components.temporalValues,
     ...components.numericalValues,
     ...components.qualifiers,
-  ].filter(Boolean).map(v => String(v).toLowerCase());
+  ]
+    .filter(Boolean)
+    .map((v) => String(v).toLowerCase());
 
-  const predicateHits = predicateTerms.filter(term => text.includes(term)).length;
+  const predicateHits = predicateTerms.filter((term) => text.includes(term)).length;
   const predicateCoverage = predicateTerms.length ? Math.min(1, predicateHits / predicateTerms.length) : 0;
 
   const reliability = Math.max(0, Math.min(100, source.reliability || 0));
-  const hasEvidence = ((source.evidenceText || source.snippet) || '').trim().length >= 40;
+  const hasEvidence = (source.evidenceText || source.snippet || '').trim().length >= 40;
   const phraseBonus = text.includes(claim.toLowerCase().trim()) ? 15 : 0;
 
-  return Math.min(100,
+  return Math.min(
+    100,
     entityCoverage * 30 +
-    wordCoverage * 30 +
-    predicateCoverage * 20 +
-    reliability * 0.10 +
-    (hasEvidence ? 8 : 0) +
-    phraseBonus
+      wordCoverage * 30 +
+      predicateCoverage * 20 +
+      reliability * 0.1 +
+      (hasEvidence ? 8 : 0) +
+      phraseBonus
   );
 }
 
-// ─── 8. Smarter HTML Evidence Fetcher ────────────────────────────────────────
-async function fetchPageEvidence(url: string): Promise<string> {
+// ─── 8. Smarter HTML Evidence Fetcher (Extracts PubDate & Content) ───────────
+function extractPubDateFromHtml(html: string): string | undefined {
+  const metaMatch =
+    html.match(/<meta[^>]+(?:property|name)=["'](?:article:published_time|pubdate|publishdate|date|DC\.date\.issued|og:updated_time)["'][^>]+content=["']([^"']+)["']/i) ||
+    html.match(/<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["'](?:article:published_time|pubdate|publishdate|date)["']/i);
+  if (metaMatch?.[1]) return metaMatch[1].trim();
+  const timeMatch = html.match(/<time[^>]+datetime=["']([^"']+)["']/i);
+  if (timeMatch?.[1]) return timeMatch[1].trim();
+  return undefined;
+}
+
+async function fetchPageEvidence(url: string): Promise<{ text: string; pubDate?: string; contentInspected: boolean }> {
   try {
     const res = await fetch(url, {
       headers: {
         'User-Agent': 'Mozilla/5.0 (compatible; VerifyAI/1.0)',
-        'Accept': 'text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.7',
+        Accept: 'text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.7',
       },
       signal: AbortSignal.timeout(3500),
     });
-    if (!res.ok) return '';
+    if (!res.ok) return { text: '', contentInspected: false };
     const contentType = res.headers.get('content-type') || '';
-    if (!/text\/html|application\/xhtml\+xml|text\/plain/i.test(contentType)) return '';
+    if (!/text\/html|application\/xhtml\+xml|text\/plain/i.test(contentType)) {
+      return { text: '', contentInspected: false };
+    }
     const raw = await res.text();
+    const pubDate = extractPubDateFromHtml(raw);
 
     const stripped = raw
       .replace(/<script[\s\S]*?<\/script>/gi, ' ')
       .replace(/<style[\s\S]*?<\/style>/gi, ' ')
       .replace(/<noscript[\s\S]*?<\/noscript>/gi, ' ')
-      .replace(/<svg[\s\S]*?<\/svg>/gi, ' ');
+      .replace(/<svg[\s\S]*?<\/svg>/gi, ' ')
+      .replace(/<nav[\s\S]*?<\/nav>/gi, ' ')
+      .replace(/<footer[\s\S]*?<\/footer>/gi, ' ');
 
     const articleMatch = stripped.match(/<article[^>]*>([\s\S]*?)<\/article>/i);
     if (articleMatch) {
       const text = decodeHtmlEntities(articleMatch[1]);
-      if (text.length >= 200) return text.slice(0, 14000);
+      if (text.length >= 200) return { text: text.slice(0, 14000), pubDate, contentInspected: true };
     }
 
     const mainMatch = stripped.match(/<main[^>]*>([\s\S]*?)<\/main>/i);
     if (mainMatch) {
       const text = decodeHtmlEntities(mainMatch[1]);
-      if (text.length >= 200) return text.slice(0, 14000);
+      if (text.length >= 200) return { text: text.slice(0, 14000), pubDate, contentInspected: true };
     }
 
     const contentMatch = stripped.match(/<div[^>]*(?:id|class)="[^"]*(?:content|article-body|story-body|article-content|mw-content-text|main-content)[^"]*"[^>]*>([\s\S]*?)<\/div>/i);
     if (contentMatch) {
       const text = decodeHtmlEntities(contentMatch[1]);
-      if (text.length >= 200) return text.slice(0, 14000);
+      if (text.length >= 200) return { text: text.slice(0, 14000), pubDate, contentInspected: true };
     }
 
     const fullText = decodeHtmlEntities(stripped.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim());
-    return fullText.length >= 120 ? fullText.slice(0, 12000) : '';
+    if (fullText.length >= 120) {
+      return { text: fullText.slice(0, 12000), pubDate, contentInspected: true };
+    }
+    return { text: '', pubDate, contentInspected: false };
   } catch {
-    return '';
+    return { text: '', contentInspected: false };
   }
 }
 
 async function hydrateSourceEvidence(sources: VerifiedSource[]): Promise<VerifiedSource[]> {
   const candidates = sources.slice(0, 10);
-  const hydrated = await Promise.all(candidates.map(async source => {
-    if (source.evidenceText && source.evidenceText.trim().length >= 80) return source;
-    if (source.domain?.includes('wikipedia') && source.snippet && source.snippet.trim().length >= 60) {
-      return { ...source, evidenceText: source.snippet };
-    }
-    const pageText = await fetchPageEvidence(source.url);
-    if (pageText && pageText.trim().length >= 80) {
-      return { ...source, evidenceText: pageText };
-    }
-    if (source.snippet && source.snippet.trim().length >= 30) {
-      return { ...source, evidenceText: source.snippet };
-    }
-    return source;
-  }));
+  const hydrated = await Promise.all(
+    candidates.map(async (source) => {
+      if (source.evidenceText && source.evidenceText.trim().length >= 80 && source.contentInspected) {
+        return source;
+      }
+      if (source.domain?.includes('wikipedia') && source.snippet && source.snippet.trim().length >= 60) {
+        return { ...source, evidenceText: source.evidenceText || source.snippet };
+      }
+      const page = await fetchPageEvidence(source.url);
+      if (page.text && page.text.trim().length >= 80) {
+        return {
+          ...source,
+          evidenceText: page.text,
+          pubDate: source.pubDate || page.pubDate,
+          contentInspected: page.contentInspected,
+        };
+      }
+      if (source.snippet && source.snippet.trim().length >= 30) {
+        return { ...source, evidenceText: source.evidenceText || source.snippet, contentInspected: false };
+      }
+      return source;
+    })
+  );
   return [...hydrated, ...sources.slice(24)];
 }
 
-// ─── 9. Multi-Engine Live Search Aggregator ───────────────────────────────────
+// ─── 9. Multi-Engine Live Search Aggregator (English + Regional) ────────────
 export async function executeLiveWebSearch(query: string): Promise<VerifiedSource[]> {
   const cleanQ = cleanSearchQuery(query);
   if (!cleanQ) return [];
 
-  const prop = extractProposition(query);
-  const components = extractClaimComponents(query);
+  const lang = detectInputLanguage(query);
+  const expandedQuery = cleanSearchQuery(expandMultilingualKeywords(query, lang));
+  const prop = extractProposition(expandedQuery || query);
+  const components = extractClaimComponents(expandedQuery || query);
   const entities = components.entities;
 
-  const keywords = cleanQ.split(/\s+/).filter(w =>
-    w.length > 2 &&
-    !/^(the|and|for|with|that|this|from|about|against|into|won|lost|was|were|has|have|did|does|is|are|of|to|in)$/i.test(w)
+  const keywords = (expandedQuery || cleanQ).split(/\s+/).filter(
+    (w) =>
+      w.length > 2 &&
+      !/^(the|and|for|with|that|this|from|about|against|into|won|lost|was|were|has|have|did|does|is|are|of|to|in)$/i.test(w)
   );
   const coreQuery = keywords.slice(0, 8).join(' ');
 
-  const subjectAngle = prop.subject && prop.claimedValue
-    ? `${prop.subject} ${prop.attribute || ''} ${prop.claimedValue}`.trim()
-    : '';
+  const subjectAngle =
+    prop.subject && prop.claimedValue ? `${prop.subject} ${prop.attribute || ''} ${prop.claimedValue}`.trim() : '';
   const entityAngle = entities.slice(0, 4).join(' ');
   const factCheckAngle = `${coreQuery} fact check`;
   const verifyAngle = `${coreQuery} true or false verified`;
@@ -707,29 +983,39 @@ export async function executeLiveWebSearch(query: string): Promise<VerifiedSourc
     ? `${components.roleAssertion.person} ${components.roleAssertion.role} ${components.roleAssertion.organization}`
     : '';
 
-  const searchQueries = Array.from(new Set([
-    cleanQ,
-    coreQuery,
-    subjectAngle,
-    entityAngle,
-    factCheckAngle,
-    verifyAngle,
-    roleAngle,
-  ].map(cleanSearchQuery).filter(q => q.length >= 3)));
+  const searchQueries = Array.from(
+    new Set(
+      [cleanQ, expandedQuery, coreQuery, subjectAngle, entityAngle, factCheckAngle, verifyAngle, roleAngle]
+        .map(cleanSearchQuery)
+        .filter((q) => q.length >= 3)
+    )
+  );
 
-  const wikiQueries = Array.from(new Set([
-    cleanQ,
-    prop.claimedValue || '',
-    prop.subject || '',
-    prop.claimedValue && prop.subject ? `${prop.claimedValue} ${prop.subject}` : '',
-    ...entities.slice(0, 4),
-    roleAngle,
-    coreQuery,
-  ].map(cleanSearchQuery).filter(q => q.length >= 2 && !/^\d{4}$/.test(q))));
+  const wikiQueries = Array.from(
+    new Set(
+      [
+        cleanQ,
+        expandedQuery,
+        prop.claimedValue || '',
+        prop.subject || '',
+        prop.claimedValue && prop.subject ? `${prop.claimedValue} ${prop.subject}` : '',
+        ...entities.slice(0, 4),
+        roleAngle,
+        coreQuery,
+      ]
+        .map(cleanSearchQuery)
+        .filter((q) => q.length >= 2 && !/^\d{4}$/.test(q))
+    )
+  );
 
-  const ddgPromises = searchQueries.slice(0, 6).map(q => searchDDG(q));
-  const newsPromises = searchQueries.slice(0, 3).map(q => searchGoogleNews(q));
-  const wikiPromises = wikiQueries.slice(0, 5).map(q => searchWikipediaWithSummary(q));
+  const ddgPromises = searchQueries.slice(0, 6).map((q) => searchDDG(q));
+  const newsPromises: Array<Promise<VerifiedSource[]>> = searchQueries
+    .slice(0, 3)
+    .map((q) => searchGoogleNews(q, 'en'));
+  if (lang.rssEdition !== 'en') {
+    newsPromises.push(searchGoogleNews(cleanQ, lang.rssEdition));
+  }
+  const wikiPromises = wikiQueries.slice(0, 5).map((q) => searchWikipediaWithSummary(q));
 
   const groups = await Promise.all([...ddgPromises, ...newsPromises, ...wikiPromises]);
 
@@ -745,26 +1031,31 @@ export async function executeLiveWebSearch(query: string): Promise<VerifiedSourc
 
   const hydrated = await hydrateSourceEvidence(combined.slice(0, 32));
 
-  const ranked = hydrated.map(source => {
-    const relevance = calculateSourceRelevance(source, query, components);
-    const hasEvidence = ((source.evidenceText || source.snippet) || '').trim().length >= 40;
-    const domain = (source.domain || extractDomain(source.url)).toLowerCase();
+  const ranked = hydrated
+    .map((source) => {
+      const relevance = Math.max(
+        calculateSourceRelevance(source, query, components),
+        expandedQuery && expandedQuery !== cleanQ ? calculateSourceRelevance(source, expandedQuery, components) : 0
+      );
+      const hasEvidence = (source.evidenceText || source.snippet || '').trim().length >= 40;
+      const domain = (source.domain || extractDomain(source.url)).toLowerCase();
 
-    let qualityBonus = 0;
-    if (OFFICIAL_GOV_DOMAINS.some(d => domain === d || domain.endsWith(`.${d}`))) qualityBonus += 8;
-    if (ACCREDITED_NEWS_DOMAINS.some(d => domain.includes(d))) qualityBonus += 5;
-    if (domain.includes('wikipedia.org')) qualityBonus += 2;
+      let qualityBonus = 0;
+      if (OFFICIAL_GOV_DOMAINS.some((d) => domain === d || domain.endsWith(`.${d}`))) qualityBonus += 8;
+      if (ACCREDITED_NEWS_DOMAINS.some((d) => domain.includes(d))) qualityBonus += 5;
+      if (domain.includes('wikipedia.org')) qualityBonus += 2;
 
-    return {
-      ...source,
-      relevanceScore: relevance,
-      score: relevance > 0 ? (relevance * 0.72 + (source.reliability || 50) * 0.23 + qualityBonus + (hasEvidence ? 4 : -8)) : 0,
-    };
-  }).filter(s => (s.relevanceScore || 0) >= 15) // Discard irrelevant sources
+      return {
+        ...source,
+        relevanceScore: relevance,
+        score: relevance > 0 ? relevance * 0.72 + (source.reliability || 50) * 0.23 + qualityBonus + (hasEvidence ? 4 : -8) : 0,
+      };
+    })
+    .filter((s) => (s.relevanceScore || 0) >= 15)
     .sort((a, b) => (b.score || 0) - (a.score || 0));
 
-  const evidence = ranked.filter(s => (s.evidenceText || s.snippet || '').trim().length >= 30);
-  const metadataOnly = ranked.filter(s => !((s.evidenceText || s.snippet || '').trim().length >= 30));
+  const evidence = ranked.filter((s) => (s.evidenceText || s.snippet || '').trim().length >= 30);
+  const metadataOnly = ranked.filter((s) => !((s.evidenceText || s.snippet || '').trim().length >= 30));
   return [...evidence, ...metadataOnly].slice(0, 20);
 }
 
@@ -775,105 +1066,89 @@ function isQuestionInput(text: string): boolean {
   return /^(who|what|when|where|why|how|is|are|was|were|did|does|do|can|will|has|have|which|whose|whom)\b/i.test(t);
 }
 
-// ─── 11. Evidence-Grounded AI Reasoning Engine (Resilient Gemini Client) ─────
+// ─── 11. Evidence-Grounded AI Reasoning Engine (Multilingual & Temporal) ──────
 export interface AiEvaluationOutcome {
   result: EvidenceEvaluationResult | null;
-  status: 'SUCCESS' | 'QUOTA_EXHAUSTED' | 'RATE_LIMIT_TRANSIENT' | 'INVALID_API_KEY' | 'UNAVAILABLE' | 'SKIPPED';
+  status: AiAnalysisStatus;
   notice?: string;
 }
 
 async function evaluateEvidenceWithAI(
   claim: string,
   liveSources: VerifiedSource[],
-  apiKey: string
+  langInfo: LanguageDetectionResult
 ): Promise<AiEvaluationOutcome> {
   const topSources = liveSources
-    .filter(s => (s.evidenceText || s.snippet || '').trim().length >= 30)
+    .filter((s) => (s.evidenceText || s.snippet || '').trim().length >= 30)
     .sort((a, b) => (b.relevanceScore || 0) - (a.relevanceScore || 0))
     .slice(0, 10);
 
-  const evidenceText = topSources.map((s, idx) => {
-    const text = (s.evidenceText || '').trim() || (s.snippet || '').trim();
-    return `[Source ${idx + 1}]\nTitle: ${s.name}\nDomain: ${s.domain || ''}\nURL: ${s.url}\nActual retrieved content / report:\n${text || '(no content retrieved)'}`;
-  }).join('\n\n---\n\n');
+  const evidenceText = topSources
+    .map((s, idx) => {
+      const text = (s.evidenceText || '').trim() || (s.snippet || '').trim();
+      const inspectionNote = s.contentInspected ? 'Full article/extract inspected' : 'Headline/snippet only (full page content unavailable)';
+      return `[Source ${idx + 1}]
+Title: ${s.name}
+Domain: ${s.domain || ''}
+Published Date: ${s.pubDate || 'Unknown'}
+Inspection Status: ${inspectionNote}
+URL: ${s.url}
+Actual retrieved content / report:
+${text || '(no content retrieved)'}`;
+    })
+    .join('\n\n---\n\n');
 
-  const systemPrompt = `You are the strict, generic real-time fact verification engine for VerifyAI.
+  const todayIso = new Date().toISOString().split('T')[0];
+
+  const systemPrompt = `You are the strict, multilingual, temporal-aware real-time fact verification engine for VerifyAI.
+Current Reference Date: ${todayIso}
+Detected Input Language Hint: ${langInfo.primaryLanguage}${langInfo.isRomanizedTelugu ? ' (Romanized Telugu — interpret Telugu words accurately, do not misread as English)' : ''}
+
 Your task is to verify the USER'S COMPLETE CLAIM using ONLY the RETRIEVED LIVE EVIDENCE provided below.
-Do NOT use prior training knowledge. Rely EXCLUSIVELY on the ACTUAL CONTENT provided.
-Search-result titles, headlines, domains, URLs, and metadata are NOT evidence and must NEVER justify a verdict on their own.
+Do NOT invent facts, URLs, or publication dates. Rely EXCLUSIVELY on the ACTUAL CONTENT provided.
+Search-result titles, headlines, domains, URLs, and metadata alone are NOT sufficient proof unless corroborated by article text; if only headlines/snippets are available, explicitly state that limitation.
 
-GENERIC FACTUAL VERIFICATION PROTOCOL:
-
-STEP 1 — DECOMPOSE THE CLAIM into its essential factual components:
-  • Subject & Named Entities (people, teams, organizations, objects, locations)
-  • Core Action / Role / Event Predicate (won, founded, appointed, discovered, etc.)
-  • Opponent / Counterpart / Relational Target (if any)
-  • Event Stage / Scope Qualifier (final vs semi-final; opening day vs total)
-  • Numbers / Currency / Quantities
-  • Dates / Years / Time conditions
-  • Geographic Locations / Venues
-  • Temporal qualifiers (current, former, was, is, in 2024, today, etc.)
-
-STEP 2 — COMPARE EACH COMPONENT against the retrieved page content:
-  • SUPPORTED: Reliable page content explicitly confirms the component.
-  • CONTRADICTED: Reliable page content establishes a DIFFERENT factual value for the same attribute.
-  • UNGROUNDED: Page content does not explicitly establish the asserted component.
-
-STEP 3 — APPLY THESE RULES WITHOUT EXCEPTION:
-  Rule A — ABSENCE OF EVIDENCE IS NOT EVIDENCE OF FALSITY.
-    If no relevant evidence is found, return UNVERIFIED, NEVER FALSE.
-  Rule B — TOPIC ADJACENCY IS NOT SUPPORT.
-    A page mentioning the same entity without explicitly confirming the specific claim is IRRELEVANT, not support.
-  Rule C — SEMANTIC EQUIVALENCE IS ACCEPTABLE.
-    "X became CEO of Y" and "Y appointed X as its CEO" describe the same fact.
-  Rule D — QUALIFIERS ARE NOT INTERCHANGEABLE.
-    "Proposed", "planned", "possible", "former", "secondary" are distinct from the current/completed fact.
-  Rule E — TEMPORAL CONSISTENCY IS REQUIRED.
-    A historical fact does not prove a current claim unless evidence explicitly bridges the time periods.
-  Rule F — NUMERICAL PRECISION MATTERS.
-    A claim of "100 crore" contradicted by evidence of "73 crore" is FALSE.
-  Rule G — STAGE/SCOPE PRECISION MATTERS.
-    "Won the final" vs "won the semi-final" are different facts.
-  Rule H — MOVIE BOX-OFFICE & COLLECTION METRIC RIGOR:
-    For movie box-office claims, strictly distinguish worldwide gross, India gross, India net (nett), and pre-release targets/expectations.
-    A worldwide gross cannot be verified by India net figures. Pre-release trade expectations/targets are NOT confirmed collection numbers.
-    If numbers are conflicting across trade sources or the exact claimed metric is not confirmed, return UNVERIFIED.
-  Rule I — OFFICIAL ANNOUNCEMENTS & INSTITUTIONAL POLICIES:
-    For claims asserting official announcements, fee waivers, policy changes, or future institutional decisions (e.g. college fees, scholarships):
-    Evidence MUST explicitly confirm the specific announcement by the exact institution for the asserted year/period.
-    Do NOT assume an announcement exists simply because the institution exists or other future events are mentioned.
-    If no reliable source explicitly confirms or contradicts the asserted policy/announcement, return UNVERIFIED / INSUFFICIENT EVIDENCE.
-
-STEP 4 — DETERMINE THE VERDICT:
-Select exactly ONE of these 5 evidence-based verdicts:
-• "TRUE / SUPPORTED" — reliable evidence supports the main claim (including verified historical events and officially confirmed schedules).
-• "FALSE / CONTRADICTED" — reliable evidence directly contradicts or disproves the main claim.
-• "PARTLY TRUE" — some important parts are supported, while others are contradicted or inaccurate.
-• "MISLEADING / OUT OF CONTEXT" — the content presents information in a materially misleading way (e.g. old news, past warnings, or historical events circulated as breaking news; out-of-context quotes).
-• "UNVERIFIED / INSUFFICIENT EVIDENCE" — available evidence is insufficient, conflicting, or ungrounded to decide.
-
-CRITICAL EXPLANATION RULES (HIGHEST PRIORITY):
-- "explanation" MUST be exactly 1 or 2 concise, clear sentences.
-- State whether the claim is supported, false, partly true, misleading, or unverified, and why.
-- Mention the relevant event date, publication date, or historical context when necessary (e.g. "This incident took place in 2021 and is not current breaking news.").
-- Do NOT number steps (do not write "1. User Claim: ...").
-- Do NOT repeat the claim text repeatedly.
-- When sources disagree, state the disagreement briefly in one sentence.
+VERIFICATION PROTOCOL:
+1. MULTILINGUAL UNDERSTANDING:
+   - Understand English, Telugu (తెలుగు), Romanized Telugu (e.g., "ayyadu" = became, "avuthadu" = will become, "gelichindi" = won), Tamil (தமிழ்), Hindi (हिन्दी), and mixed-language text directly.
+   - Write "explanation" and "directAnswer" in the USER'S INPUT LANGUAGE (${langInfo.primaryLanguage}) when natural and clear (for Romanized Telugu, respond in clear simple English or Telugu-mixed clarity).
+2. STATEMENT TYPE & TEMPORAL CLASSIFICATION (CRITICAL):
+   - Distinguish: HISTORICAL_EVENT, CURRENT_EVENT, FUTURE_SCHEDULED (officially confirmed for future), PREDICTION_SPECULATION (e.g., "X will become captain in 2027" or "Team will win"), RUMOUR, ANNOUNCEMENT, OFFICIAL_CONFIRMATION, OPINION.
+   - NEVER treat a future prediction as already accomplished!
+   - NEVER treat an old article as proof of a current situation without checking publicationDate vs eventDate.
+   - For subjective opinions or unverifiable statements, return UNVERIFIED / INSUFFICIENT EVIDENCE and state why.
+3. EVIDENCE STANCE SEPARATION:
+   - Classify retrieved sources by 1-based index into supportingIndices, contradictingIndices, and contextualIndices.
+   - Topic adjacency is NOT support: an article mentioning the same person or year about a different topic is UNRELATED.
+4. VERDICTS (Choose exactly ONE):
+   - "TRUE / SUPPORTED" — reliable evidence supports the claim (verified historical event, confirmed current state, or officially confirmed future schedule).
+   - "FALSE / CONTRADICTED" — reliable evidence directly contradicts the claim.
+   - "PARTLY TRUE" — some important parts are supported while others are contradicted or inaccurate.
+   - "MISLEADING / OUT OF CONTEXT" — true elements presented in a materially misleading way (e.g., old event circulated as breaking news).
+   - "UNVERIFIED / INSUFFICIENT EVIDENCE" — insufficient, conflicting, headline-only, unconfirmed prediction/rumour, or subjective opinion.
+5. NO ARBITRARY SCORES:
+   - Do NOT invent numerical scores or fake confidence probabilities.
 
 Output ONLY valid JSON with no markdown:
 {
   "verdict": "TRUE" | "FALSE" | "PARTLY_TRUE" | "MISLEADING" | "UNVERIFIED",
   "verdictLabel": "TRUE / SUPPORTED" | "FALSE / CONTRADICTED" | "PARTLY TRUE" | "MISLEADING / OUT OF CONTEXT" | "UNVERIFIED / INSUFFICIENT EVIDENCE",
-  "claimStatus": "CURRENTLY_SUPPORTED" | "HISTORICAL_OUTDATED" | "OFFICIALLY_SCHEDULED_FUTURE" | "FALSE_CONTRADICTED" | "PARTLY_TRUE" | "MISLEADING_WRONG_CONTEXT" | "UNVERIFIED_INSUFFICIENT_EVIDENCE",
-  "score": <0-100>,
-  "confidence": <50-99>,
+  "claimStatus": "CURRENTLY_SUPPORTED" | "HISTORICAL_OUTDATED" | "OFFICIALLY_SCHEDULED_FUTURE" | "PREDICTION_OR_SPECULATION" | "RUMOUR_UNCONFIRMED" | "FALSE_CONTRADICTED" | "PARTLY_TRUE" | "MISLEADING_WRONG_CONTEXT" | "UNVERIFIED_INSUFFICIENT_EVIDENCE",
+  "detectedLanguage": "<detected language>",
+  "statementType": "DIRECT_QUESTION" | "NEWS_CLAIM" | "HISTORICAL_CLAIM" | "CURRENT_EVENT" | "PREDICTION" | "FUTURE_SCHEDULED" | "OPINION" | "RUMOUR" | "UNVERIFIABLE_STATEMENT" | "FACTUAL_CLAIM",
+  "temporalClassification": "HISTORICAL_EVENT" | "CURRENT_EVENT" | "FUTURE_SCHEDULED" | "PREDICTION_SPECULATION" | "RUMOUR" | "ANNOUNCEMENT" | "OFFICIAL_CONFIRMATION" | "UNKNOWN",
+  "confirmationLevel": "OFFICIALLY_CONFIRMED" | "REPORTED_NOT_CONFIRMED" | "SCHEDULED_FUTURE" | "PREDICTION_SPECULATION" | "CONTRADICTED" | "INSUFFICIENT_EVIDENCE",
+  "supportingIndices": [1],
+  "contradictingIndices": [],
+  "contextualIndices": [],
   "directAnswer": "<1 short direct sentence>",
   "timeline": {
     "eventDate": "<event date/year if mentioned, else null>",
     "publicationDate": "<evidence publication date if available, else null>",
     "temporalStatus": "past" | "current" | "future" | "unknown"
   },
-  "explanation": "<1-2 short clear sentences explaining why the claim is supported, false, partly true, misleading, or unverified>"
+  "evidenceLimitations": ["<any limitation, e.g., headline-only sources or missing official confirmation>"],
+  "explanation": "<1-2 concise sentences stating the verdict, reasoning, and relevant dates/context>"
 }`;
 
   const prompt = `${systemPrompt}\n\nUSER CLAIM:\n"${claim}"\n\nRETRIEVED LIVE EVIDENCE:\n${evidenceText || '(No readable page content was retrieved. Return UNVERIFIED.)'}`;
@@ -884,32 +1159,34 @@ Output ONLY valid JSON with no markdown:
   });
 
   if (!callResult.success) {
-    let notice = '⚡ AI evaluation unavailable. Verdict evaluated via live multi-source web evidence cross-referencing.';
+    let notice = 'AI evaluation unavailable. Verdict evaluated via deterministic web evidence cross-referencing.';
     if (callResult.failureReason === 'QUOTA_EXHAUSTED') {
-      notice = '⚡ AI Engine at daily free-tier quota capacity. Verdict independently verified via live multi-source web evidence cross-referencing.';
+      notice = 'Gemini API daily free-tier quota capacity is currently exhausted. Verdict evaluated via deterministic web evidence cross-referencing.';
     } else if (callResult.failureReason === 'INVALID_API_KEY') {
-      notice = '⚡ Configured Gemini API key is invalid or lacks permissions. Fallback to live multi-source web evidence cross-referencing.';
+      notice = 'Configured Gemini API key is invalid or lacks permissions. Falling back to deterministic web evidence cross-referencing.';
     } else if (callResult.failureReason === 'RATE_LIMIT_TRANSIENT') {
-      notice = '⚡ Gemini API rate limit reached. Fallback deterministic evidence evaluation applied.';
+      notice = 'Gemini API rate limit reached. Deterministic evidence evaluation applied.';
+    } else if (callResult.failureReason === 'INVALID_RESPONSE') {
+      notice = 'Gemini API returned malformed output. Deterministic evidence evaluation applied.';
     }
     return {
       result: null,
-      status: (callResult.failureReason as any) || 'UNAVAILABLE',
+      status: (callResult.failureReason as AiAnalysisStatus) || 'UNAVAILABLE',
       notice,
     };
   }
 
   const parsed = callResult.data;
-  if (!parsed) {
+  if (!parsed || typeof parsed !== 'object') {
     return {
       result: null,
-      status: 'UNAVAILABLE',
-      notice: '⚡ AI Engine output could not be parsed. Fallback deterministic evidence evaluation applied.',
+      status: 'INVALID_RESPONSE',
+      notice: 'AI Engine output could not be parsed. Deterministic evidence evaluation applied.',
     };
   }
 
-  const rawVerdict = (parsed.verdict || '').toUpperCase();
-  const rawLabel = (parsed.verdictLabel || '').toUpperCase();
+  const rawVerdict = String(parsed.verdict || '').toUpperCase();
+  const rawLabel = String(parsed.verdictLabel || '').toUpperCase();
 
   let verdict: VerificationVerdict = 'UNVERIFIED';
   let verdictLabel: VerificationVerdictLabel = 'UNVERIFIED / INSUFFICIENT EVIDENCE';
@@ -931,49 +1208,123 @@ Output ONLY valid JSON with no markdown:
     verdictLabel = 'UNVERIFIED / INSUFFICIENT EVIDENCE';
   }
 
-  const norm = (parsed.claimStatus || '').toUpperCase();
-  const claimStatus: ClaimStatus = norm.includes('FUTURE') || norm.includes('SCHEDULE') ? 'OFFICIALLY_SCHEDULED_FUTURE' :
-    norm.includes('HISTORIC') || norm.includes('OUTDATED') ? 'HISTORICAL_OUTDATED' :
-    norm.includes('PARTLY') ? 'PARTLY_TRUE' :
-    norm.includes('MISLEAD') || norm.includes('CONTEXT') ? 'MISLEADING_WRONG_CONTEXT' :
-    norm.includes('CONTRADICT') || norm.includes('FALSE') ? 'FALSE_CONTRADICTED' :
-    verdict === 'TRUE' ? 'CURRENTLY_SUPPORTED' :
-    verdict === 'FALSE' ? 'FALSE_CONTRADICTED' : 'UNVERIFIED_INSUFFICIENT_EVIDENCE';
+  const norm = String(parsed.claimStatus || '').toUpperCase();
+  const claimStatus: ClaimStatus =
+    norm.includes('PREDICT') || norm.includes('SPECULAT')
+      ? 'PREDICTION_OR_SPECULATION'
+      : norm.includes('RUMOUR') || norm.includes('RUMOR')
+        ? 'RUMOUR_UNCONFIRMED'
+        : norm.includes('FUTURE') || norm.includes('SCHEDULE')
+          ? 'OFFICIALLY_SCHEDULED_FUTURE'
+          : norm.includes('HISTORIC') || norm.includes('OUTDATED')
+            ? 'HISTORICAL_OUTDATED'
+            : norm.includes('PARTLY')
+              ? 'PARTLY_TRUE'
+              : norm.includes('MISLEAD') || norm.includes('CONTEXT')
+                ? 'MISLEADING_WRONG_CONTEXT'
+                : norm.includes('CONTRADICT') || norm.includes('FALSE')
+                  ? 'FALSE_CONTRADICTED'
+                  : verdict === 'TRUE'
+                    ? 'CURRENTLY_SUPPORTED'
+                    : verdict === 'FALSE'
+                      ? 'FALSE_CONTRADICTED'
+                      : 'UNVERIFIED_INSUFFICIENT_EVIDENCE';
 
-  const claimStatusLabel: ClaimStatusLabel = verdictLabel;
+  const temporalFallback = classifyStatementAndTemporal(claim);
 
   return {
     result: {
       verdict,
       verdictLabel,
       claimStatus,
-      claimStatusLabel,
-      timeline: parsed.timeline || undefined,
-      score: typeof parsed.score === 'number' ? parsed.score : (verdict === 'TRUE' ? 95 : verdict === 'FALSE' ? 8 : 50),
-      confidence: typeof parsed.confidence === 'number' ? parsed.confidence : (verdict === 'UNVERIFIED' ? 65 : 92),
+      claimStatusLabel: verdictLabel,
+      detectedLanguage: parsed.detectedLanguage || langInfo.primaryLanguage,
+      statementType: parsed.statementType || temporalFallback.statementType,
+      temporalClassification: parsed.temporalClassification || temporalFallback.temporalClassification,
+      confirmationLevel: parsed.confirmationLevel || undefined,
+      timeline: parsed.timeline
+        ? {
+            ...parsed.timeline,
+            temporalClassification: parsed.temporalClassification || temporalFallback.temporalClassification,
+            confirmationLevel: parsed.confirmationLevel,
+          }
+        : {
+            temporalStatus: temporalFallback.temporalStatus,
+            temporalClassification: temporalFallback.temporalClassification,
+          },
+      score: typeof parsed.score === 'number' ? parsed.score : undefined,
+      confidence: typeof parsed.confidence === 'number' ? parsed.confidence : undefined,
+      scoreUnavailableReason:
+        typeof parsed.score !== 'number'
+          ? 'VerifyAI reports evidence-grounded verdicts rather than uncalibrated numerical percentages.'
+          : undefined,
       directAnswer: parsed.directAnswer ? decodeHtmlEntities(parsed.directAnswer) : undefined,
       reasoning: parsed.reasoning ? decodeHtmlEntities(parsed.reasoning) : undefined,
       explanation: decodeHtmlEntities(parsed.explanation || 'Evaluated strictly from retrieved live evidence.'),
+      supportingIndices: Array.isArray(parsed.supportingIndices) ? parsed.supportingIndices : undefined,
+      contradictingIndices: Array.isArray(parsed.contradictingIndices) ? parsed.contradictingIndices : undefined,
+      contextualIndices: Array.isArray(parsed.contextualIndices) ? parsed.contextualIndices : undefined,
+      evidenceLimitations: Array.isArray(parsed.evidenceLimitations) ? parsed.evidenceLimitations : undefined,
     },
     status: 'SUCCESS',
   };
 }
 
-// ─── 12. Generic Deterministic Evidence Reasoner ─────────────────────────────
+// ─── 12. Deterministic Evidence Reasoner (Fallback & Pre-Check) ─────────────
 export function analyzeRetrievedLiveEvidence(
   claim: string,
   liveSources: VerifiedSource[]
 ): EvidenceEvaluationResult {
   const cleanClaim = claim.trim().replace(/\.+$/, '');
-  const prop = extractProposition(cleanClaim);
-  const components = extractClaimComponents(cleanClaim);
-
-  const isFutureClaim = /\b(?:202[7-9]|203\d|204\d|will\s+host|scheduled|upcoming|announced\s+for|in\s+the\s+future)\b/i.test(cleanClaim);
-  const isHistoricalPast = /\b(?:in\s+19\d\d|in\s+20[0-1]\d|in\s+202[0-3]|former|formerly|was\s+the|served\s+as)\b/i.test(cleanClaim);
+  const langInfo = detectInputLanguage(cleanClaim);
+  const temporal = classifyStatementAndTemporal(cleanClaim);
+  const expandedClaim = expandMultilingualKeywords(cleanClaim, langInfo);
+  const components = extractClaimComponents(expandedClaim);
 
   const evidenceSources = liveSources
-    .filter(s => (s.evidenceText || s.snippet || '').trim().length >= 30)
+    .filter((s) => (s.evidenceText || s.snippet || '').trim().length >= 30)
     .slice(0, 12);
+
+  // Opinions / subjective statements are not objectively verifiable factual claims
+  if (temporal.isOpinion) {
+    return {
+      verdict: 'UNVERIFIED',
+      verdictLabel: 'UNVERIFIED / INSUFFICIENT EVIDENCE',
+      claimStatus: 'UNVERIFIED_INSUFFICIENT_EVIDENCE',
+      claimStatusLabel: 'UNVERIFIED / INSUFFICIENT EVIDENCE',
+      detectedLanguage: langInfo.primaryLanguage,
+      statementType: 'OPINION',
+      temporalClassification: temporal.temporalClassification,
+      confirmationLevel: 'INSUFFICIENT_EVIDENCE',
+      scoreUnavailableReason: 'Subjective opinions cannot be scored as factual truth.',
+      directAnswer: 'Unverified: This statement expresses a subjective opinion rather than an objectively verifiable factual claim.',
+      explanation: 'This input expresses a subjective opinion or value judgment and cannot be verified as true or false using factual evidence.',
+      evidenceLimitations: ['Statement classified as subjective opinion rather than verifiable fact.'],
+    };
+  }
+
+  // Unconfirmed future predictions cannot be confirmed as already happened
+  if (temporal.isPrediction && evidenceSources.length === 0) {
+    return {
+      verdict: 'UNVERIFIED',
+      verdictLabel: 'UNVERIFIED / INSUFFICIENT EVIDENCE',
+      claimStatus: 'PREDICTION_OR_SPECULATION',
+      claimStatusLabel: 'UNVERIFIED / INSUFFICIENT EVIDENCE',
+      detectedLanguage: langInfo.primaryLanguage,
+      statementType: 'PREDICTION',
+      temporalClassification: 'PREDICTION_SPECULATION',
+      confirmationLevel: 'PREDICTION_SPECULATION',
+      timeline: {
+        temporalStatus: 'future',
+        temporalClassification: 'PREDICTION_SPECULATION',
+        confirmationLevel: 'PREDICTION_SPECULATION',
+      },
+      scoreUnavailableReason: 'Future predictions cannot be assigned a factual certainty score.',
+      directAnswer: 'Unverified: Future predictions cannot be verified as factual outcomes before they occur.',
+      explanation: 'This claim makes a future prediction or speculation, and no official confirmation was found in retrieved sources.',
+      evidenceLimitations: ['Claim refers to a future outcome or unconfirmed prediction.'],
+    };
+  }
 
   if (evidenceSources.length === 0) {
     return {
@@ -981,21 +1332,25 @@ export function analyzeRetrievedLiveEvidence(
       verdictLabel: 'UNVERIFIED / INSUFFICIENT EVIDENCE',
       claimStatus: 'UNVERIFIED_INSUFFICIENT_EVIDENCE',
       claimStatusLabel: 'UNVERIFIED / INSUFFICIENT EVIDENCE',
-      score: 50,
-      confidence: 50,
+      detectedLanguage: langInfo.primaryLanguage,
+      statementType: temporal.statementType,
+      temporalClassification: temporal.temporalClassification,
+      confirmationLevel: 'INSUFFICIENT_EVIDENCE',
+      scoreUnavailableReason: 'No verifiable evidence retrieved to calculate a defensible score.',
       directAnswer: `Unverified: Available live evidence is insufficient to verify whether "${cleanClaim}" is accurate.`,
       reasoning: `(1) Claimed: ${cleanClaim}. (2) Evidence states: No readable page content or snippets retrieved. (3) Comparison: Lack of evidence cannot prove or disprove the claim. (4) Choice: UNVERIFIED.`,
       explanation: 'Available live evidence is insufficient to confirm or refute the asserted claim.',
+      evidenceLimitations: ['No readable web sources matched the claim entities and context.'],
     };
   }
 
   const allEvidence = evidenceSources
-    .map(s => `${s.name} ${s.snippet || ''} ${s.evidenceText || ''}`)
+    .map((s) => `${s.name} ${s.snippet || ''} ${s.evidenceText || ''}`)
     .join('\n')
     .toLowerCase();
 
   // 1. Check for explicit debunk / fact-check contradiction language
-  const hasDebunkSignal = evidenceSources.some(source => {
+  const hasDebunkSignal = evidenceSources.some((source) => {
     const isFactCheckSource = /\b(?:fact.?check|snopes|politifact|altnews|boomlive|lead stories|full fact|factly|pib)\b/i.test(source.name);
     const title = source.name.toLowerCase();
     const snippet = (source.snippet || '').toLowerCase();
@@ -1006,7 +1361,6 @@ export function analyzeRetrievedLiveEvidence(
   if (hasDebunkSignal) {
     const isMisleading = /\b(?:misleading|out of context|old video|old photo|unrelated)\b/i.test(allEvidence);
     const claimStatus: ClaimStatus = isMisleading ? 'MISLEADING_WRONG_CONTEXT' : 'FALSE_CONTRADICTED';
-    const claimStatusLabel: ClaimStatusLabel = isMisleading ? 'MISLEADING / OUT OF CONTEXT' : 'FALSE / CONTRADICTED';
     const verdict: VerificationVerdict = isMisleading ? 'MISLEADING' : 'FALSE';
     const verdictLabel: VerificationVerdictLabel = isMisleading ? 'MISLEADING / OUT OF CONTEXT' : 'FALSE / CONTRADICTED';
 
@@ -1014,9 +1368,12 @@ export function analyzeRetrievedLiveEvidence(
       verdict,
       verdictLabel,
       claimStatus,
-      claimStatusLabel,
-      score: 10,
-      confidence: 88,
+      claimStatusLabel: verdictLabel,
+      detectedLanguage: langInfo.primaryLanguage,
+      statementType: temporal.statementType,
+      temporalClassification: temporal.temporalClassification,
+      confirmationLevel: 'CONTRADICTED',
+      scoreUnavailableReason: 'Verdict determined by authoritative fact-check contradiction rather than an arbitrary numeric score.',
       directAnswer: isMisleading
         ? 'Misleading: Verified reporting confirms this content is circulated out of context or misattributed.'
         : 'False: Authoritative records and fact-checks contradict this claim.',
@@ -1027,10 +1384,32 @@ export function analyzeRetrievedLiveEvidence(
     };
   }
 
-  // 2. Numerical & Box-Office contradiction/discrepancy check
+  // 2. Future prediction guard: never mark an unconfirmed future prediction as TRUE or confuse year with quantity
+  if (temporal.isPrediction) {
+    return {
+      verdict: 'UNVERIFIED',
+      verdictLabel: 'UNVERIFIED / INSUFFICIENT EVIDENCE',
+      claimStatus: 'PREDICTION_OR_SPECULATION',
+      claimStatusLabel: 'UNVERIFIED / INSUFFICIENT EVIDENCE',
+      detectedLanguage: langInfo.primaryLanguage,
+      statementType: 'PREDICTION',
+      temporalClassification: 'PREDICTION_SPECULATION',
+      confirmationLevel: 'PREDICTION_SPECULATION',
+      timeline: {
+        temporalStatus: 'future',
+        temporalClassification: 'PREDICTION_SPECULATION',
+        confirmationLevel: 'PREDICTION_SPECULATION',
+      },
+      directAnswer: 'Unverified: This claim is a future prediction or unconfirmed expectation.',
+      explanation: 'Retrieved sources do not establish an official confirmation for this future prediction.',
+      evidenceLimitations: ['Future predictions require official confirmation or must wait until the event occurs.'],
+    };
+  }
+
+  // 3. Numerical & Box-Office discrepancy check
   if (components.numericalValues.length > 0) {
     const isBoxOffice = /\b(?:box[- ]?office|gross|nett?|collection|crore|cr\b|worldwide)\b/i.test(cleanClaim);
-    const hasClaimedNumber = components.numericalValues.some(n => allEvidence.includes(n.toLowerCase()));
+    const hasClaimedNumber = components.numericalValues.some((n) => allEvidence.includes(n.toLowerCase()));
     if (!hasClaimedNumber) {
       const foundNumbers = allEvidence.match(/(?:₹|\$|€|£)?\s*\d+(?:\.\d+)?\s*(?:cr|crore|million|billion|lakh)?/gi) || [];
       if (foundNumbers.length > 0 || isBoxOffice) {
@@ -1039,81 +1418,77 @@ export function analyzeRetrievedLiveEvidence(
           verdictLabel: 'UNVERIFIED / INSUFFICIENT EVIDENCE',
           claimStatus: 'UNVERIFIED_INSUFFICIENT_EVIDENCE',
           claimStatusLabel: 'UNVERIFIED / INSUFFICIENT EVIDENCE',
-          score: 50,
-          confidence: 65,
+          detectedLanguage: langInfo.primaryLanguage,
+          statementType: temporal.statementType,
+          temporalClassification: temporal.temporalClassification,
+          confirmationLevel: 'INSUFFICIENT_EVIDENCE',
           directAnswer: isBoxOffice
             ? `Unverified: The box-office collection figure asserted in "${cleanClaim}" could not be confirmed in authoritative trade records.`
             : `Unverified: The specific numerical figure in "${cleanClaim}" could not be confirmed in the retrieved live reports.`,
-          reasoning: `(1) Claimed: ${cleanClaim}. (2) Evidence states: Figures reported in live sources do not match the claimed value or trade metric. (3) Comparison: Discrepancy or absence of claimed number. (4) Choice: UNVERIFIED.`,
           explanation: isBoxOffice
             ? 'The asserted box-office collection figures could not be confirmed in authoritative trade records.'
             : 'The specific numerical figures asserted in this claim could not be confirmed in verified reports.',
+          evidenceLimitations: ['Claimed numerical figure was not confirmed in inspected sources.'],
         };
       }
     }
   }
 
-  // 3. Proposition-based support check
+  // 4. Proposition-based support check
   let supportPoints = 0;
   const isFeeClaim = /\b(?:fees?|tuition|waiver|free\s+college|no\s+fees?)\b/i.test(cleanClaim);
 
   for (const source of evidenceSources) {
     const text = `${source.name} ${source.snippet || ''} ${source.evidenceText || ''}`.toLowerCase();
-    const entityMatches = components.entities.filter(e => text.includes(e.toLowerCase())).length;
+    const entityMatches = components.entities.filter((e) => text.includes(e.toLowerCase())).length;
     const allEntitiesPresent = components.entities.length > 0 && entityMatches >= components.entities.length;
 
     if (allEntitiesPresent) {
       if (isFeeClaim) {
-        // College fee waiver claims require explicit fee waiver verification
         const hasFeeCorroboration = /\b(?:free\s+fees?|fee\s+waiver|waived\s+fees?|zero\s+fees?|no\s+college\s+fees?|100%\s+scholarship)\b/i.test(text);
-        if (hasFeeCorroboration) {
-          supportPoints += 3;
-        }
+        if (hasFeeCorroboration) supportPoints += 3;
       } else {
         if (components.roleAssertion) {
           const role = components.roleAssertion.role.toLowerCase();
           const person = components.roleAssertion.person.toLowerCase();
           const org = components.roleAssertion.organization.toLowerCase();
-          if (text.includes(role) && text.includes(person) && text.includes(org)) {
-            supportPoints += 3;
-          }
+          if (text.includes(role) && text.includes(person) && text.includes(org)) supportPoints += 3;
         }
         if (components.relationalTarget && text.includes(components.relationalTarget.toLowerCase())) {
           supportPoints += 2;
         }
         if (components.actionPredicate && text.includes(components.actionPredicate)) {
-          supportPoints += (source.reliability >= 95 ? 2 : 1);
+          supportPoints += (source.reliability || 0) >= 95 ? 2 : 1;
         }
       }
     }
   }
 
   if (supportPoints >= 3) {
-    const claimStatus: ClaimStatus = isFutureClaim ? 'OFFICIALLY_SCHEDULED_FUTURE' : 'CURRENTLY_SUPPORTED';
-    const claimStatusLabel: ClaimStatusLabel = isFutureClaim ? 'OFFICIALLY SCHEDULED / FUTURE' : 'TRUE / SUPPORTED';
-    const verdict: VerificationVerdict = 'TRUE';
-    const verdictLabel: VerificationVerdictLabel = 'TRUE / SUPPORTED';
-
+    const claimStatus: ClaimStatus = temporal.isFutureScheduled ? 'OFFICIALLY_SCHEDULED_FUTURE' : 'CURRENTLY_SUPPORTED';
     return {
-      verdict,
-      verdictLabel,
+      verdict: 'TRUE',
+      verdictLabel: 'TRUE / SUPPORTED',
       claimStatus,
-      claimStatusLabel,
+      claimStatusLabel: temporal.isFutureScheduled ? 'OFFICIALLY SCHEDULED / FUTURE' : 'TRUE / SUPPORTED',
+      detectedLanguage: langInfo.primaryLanguage,
+      statementType: temporal.statementType,
+      temporalClassification: temporal.temporalClassification,
+      confirmationLevel: temporal.isFutureScheduled ? 'SCHEDULED_FUTURE' : 'OFFICIALLY_CONFIRMED',
       timeline: {
-        temporalStatus: isFutureClaim ? 'future' : isHistoricalPast ? 'past' : 'current',
-        currentStatus: isFutureClaim ? 'Officially scheduled / upcoming' : 'Confirmed fact',
+        temporalStatus: temporal.temporalStatus,
+        temporalClassification: temporal.temporalClassification,
+        currentStatus: temporal.isFutureScheduled ? 'Officially scheduled / upcoming' : 'Confirmed fact',
       },
-      score: 95,
-      confidence: 90,
-      directAnswer: isFutureClaim
-        ? `Officially Scheduled: Verified reporting confirms this future event or announcement.`
-        : `Yes, this is true: Corroborated by verified reporting across authoritative sources.`,
+      directAnswer: temporal.isFutureScheduled
+        ? 'Officially Scheduled: Verified reporting confirms this future event or announcement.'
+        : 'Yes, this is supported by verified reporting across authoritative sources.',
       reasoning: `(1) Claimed: ${cleanClaim}. (2) Evidence states: Multiple accredited sources confirm the entities, actions, and dates asserted in the claim. (3) Comparison: Direct alignment between claim components and live source content. (4) Choice: TRUE.`,
-      explanation: isFutureClaim
-        ? 'Verified reporting confirms this officially scheduled event or announcement.'
-        : isHistoricalPast
-        ? 'Authoritative historical records and documentation confirm this event occurred.'
-        : 'Authoritative live sources and verified reports corroborate the asserted claim.',
+      explanation: temporal.isFutureScheduled
+        ? 'Verified reporting confirms this officially scheduled future event or announcement.'
+        : temporal.isHistorical
+          ? 'Authoritative historical records confirm this event occurred.'
+          : 'Authoritative live sources and verified reports corroborate the asserted claim.',
     };
   }
 
@@ -1122,139 +1497,245 @@ export function analyzeRetrievedLiveEvidence(
     verdictLabel: 'UNVERIFIED / INSUFFICIENT EVIDENCE',
     claimStatus: 'UNVERIFIED_INSUFFICIENT_EVIDENCE',
     claimStatusLabel: 'UNVERIFIED / INSUFFICIENT EVIDENCE',
-    score: 50,
-    confidence: 60,
+    detectedLanguage: langInfo.primaryLanguage,
+    statementType: temporal.statementType,
+    temporalClassification: temporal.temporalClassification,
+    confirmationLevel: 'INSUFFICIENT_EVIDENCE',
     directAnswer: `Unverified: Available live evidence is insufficient to fully confirm or refute "${cleanClaim}".`,
     reasoning: `(1) Claimed: ${cleanClaim}. (2) Evidence states: Retrieved sources reference related topics but do not explicitly prove or disprove all elements. (3) Comparison: Insufficient corroboration. (4) Choice: UNVERIFIED.`,
     explanation: 'Available evidence is insufficient to confirm or refute the asserted claim.',
+    evidenceLimitations: ['Retrieved sources did not provide explicit corroboration or contradiction for all claim components.'],
   };
+}
+
+function classifyEvidenceStances(
+  sources: VerifiedSource[],
+  evalResult: EvidenceEvaluationResult
+): {
+  supportingEvidence: VerifiedSource[];
+  contradictingEvidence: VerifiedSource[];
+  contextualEvidence: VerifiedSource[];
+  annotatedSources: VerifiedSource[];
+} {
+  const supportingSet = new Set((evalResult.supportingIndices || []).map((i) => i - 1));
+  const contradictingSet = new Set((evalResult.contradictingIndices || []).map((i) => i - 1));
+  const contextualSet = new Set((evalResult.contextualIndices || []).map((i) => i - 1));
+
+  const supportingEvidence: VerifiedSource[] = [];
+  const contradictingEvidence: VerifiedSource[] = [];
+  const contextualEvidence: VerifiedSource[] = [];
+
+  const annotatedSources = sources.map((s, idx) => {
+    let stance: EvidenceStance = 'CONTEXTUAL';
+    if (supportingSet.has(idx)) {
+      stance = 'SUPPORTING';
+    } else if (contradictingSet.has(idx)) {
+      stance = 'CONTRADICTING';
+    } else if (contextualSet.has(idx)) {
+      stance = 'CONTEXTUAL';
+    } else if (evalResult.verdict === 'TRUE' && supportingSet.size === 0) {
+      stance = 'SUPPORTING';
+    } else if (evalResult.verdict === 'FALSE' && contradictingSet.size === 0) {
+      stance = 'CONTRADICTING';
+    } else {
+      stance = 'CONTEXTUAL';
+    }
+
+    const annotated: VerifiedSource = {
+      ...s,
+      name: decodeHtmlEntities(s.name),
+      snippet: decodeHtmlEntities(s.snippet || ''),
+      stance,
+    };
+
+    if (stance === 'SUPPORTING') supportingEvidence.push(annotated);
+    else if (stance === 'CONTRADICTING') contradictingEvidence.push(annotated);
+    else contextualEvidence.push(annotated);
+
+    return annotated;
+  });
+
+  return { supportingEvidence, contradictingEvidence, contextualEvidence, annotatedSources };
 }
 
 // ─── 13. Main Exported Realtime Verifier ─────────────────────────────────────
 export const realtimeVerifier = {
-  async verifyClaim(claim: string, options?: { skipAi?: boolean }): Promise<RealtimeVerificationOutput> {
+  async verifyClaim(
+    claim: string,
+    options?: { skipAi?: boolean; imageContext?: ImageClaimContext } | string
+  ): Promise<RealtimeVerificationOutput> {
     const cleanClaim = (claim || '').trim();
     if (!cleanClaim) throw new Error('Claim text cannot be empty.');
 
-    const isQuestion = isQuestionInput(cleanClaim);
+    const activeImageCtx =
+      (typeof options === 'object' && options?.imageContext) || getActiveImageClaimContext();
+    if (activeImageCtx) {
+      return verifyImageClaimWithContext(cleanClaim, {
+        ...activeImageCtx,
+        skipAi: typeof options === 'object' ? options?.skipAi : activeImageCtx.skipAi,
+      });
+    }
 
-    // Step 1: Fresh multi-source live web search
+    const skipAi = typeof options === 'object' ? Boolean(options?.skipAi) : false;
+    const isQuestion = isQuestionInput(cleanClaim);
+    const langInfo = detectInputLanguage(cleanClaim);
+    const temporal = classifyStatementAndTemporal(cleanClaim);
+
+    // Step 1: Fresh multi-source live web search (English + regional feeds when applicable)
     const liveSources = await executeLiveWebSearch(cleanClaim);
 
     if (liveSources.length === 0) {
+      const noSourceEval = analyzeRetrievedLiveEvidence(cleanClaim, []);
       return {
         verdict: 'UNVERIFIED',
         verdictLabel: 'UNVERIFIED / INSUFFICIENT EVIDENCE',
-        score: 50,
-        confidence: 50,
-        directAnswer: `Unverified: Available live evidence is insufficient to verify whether "${cleanClaim}" is accurate.`,
-        explanation: 'Available live evidence is insufficient to verify or refute this claim.',
+        claimStatus: noSourceEval.claimStatus,
+        claimStatusLabel: noSourceEval.claimStatusLabel,
+        detectedLanguage: langInfo.primaryLanguage,
+        statementType: temporal.statementType,
+        temporalClassification: temporal.temporalClassification,
+        confirmationLevel: noSourceEval.confirmationLevel,
+        timeline: noSourceEval.timeline,
+        scoreUnavailableReason: 'No live web sources retrieved; numerical scoring omitted.',
+        directAnswer: noSourceEval.directAnswer,
+        explanation: noSourceEval.explanation,
         claim: cleanClaim,
         originalClaim: cleanClaim,
+        queryType: isQuestion ? 'question' : 'claim',
         isLiveWebVerified: false,
         searchTimestamp: new Date().toISOString(),
-        signals: [
-          { name: 'Claim-to-Evidence Consistency', status: 'warning', score: 50, detail: 'Live search returned no verifiable evidence.' },
-          { name: 'Primary & Official Registry Alignment', status: 'warning', score: 50, detail: 'No primary registry records found.' },
-          { name: 'Real-Time Live Web Coverage', status: 'warning', score: 50, detail: 'Zero verifiable sources retrieved.' },
-          { name: 'Fact & Entity Match Index', status: 'warning', score: 50, detail: 'Evidence is insufficient to confirm or refute the claim.' },
+        aiAnalysisStatus: 'SKIPPED',
+        evidenceLimitations: [
+          'Live search returned zero matching sources.',
+          ...(noSourceEval.evidenceLimitations || []),
         ],
+        signals: [
+          { name: 'Claim-to-Evidence Consistency', status: 'warning', detail: 'Live search returned no verifiable evidence.' },
+          { name: 'Primary & Official Registry Alignment', status: 'warning', detail: 'No primary registry records found.' },
+          { name: 'Real-Time Live Web Coverage', status: 'warning', detail: 'Zero verifiable sources retrieved.' },
+          { name: 'Fact & Entity Match Index', status: 'warning', detail: 'Evidence is insufficient to confirm or refute the claim.' },
+        ],
+        supportingEvidence: [],
+        contradictingEvidence: [],
+        contextualEvidence: [],
         sources: [],
       };
     }
 
-    // Step 2: Conservative deterministic analysis (fast pre-check)
+    // Step 2: Conservative deterministic pre-check
     const deterministicEval = analyzeRetrievedLiveEvidence(cleanClaim, liveSources);
     let evalResult = deterministicEval;
-    let aiAnalysisStatus: 'SUCCESS' | 'QUOTA_EXHAUSTED' | 'RATE_LIMIT_TRANSIENT' | 'INVALID_API_KEY' | 'UNAVAILABLE' | 'SKIPPED' = 'SKIPPED';
+    let aiAnalysisStatus: AiAnalysisStatus = 'SKIPPED';
     let aiNotice: string | undefined = undefined;
 
-    // Step 3: Grounded AI semantic reasoning (primary path for all arbitrary claims unless skipAi requested)
+    // Step 3: Grounded AI semantic reasoning
     const apiKey = (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '').trim();
-    const hasAnyReadableContent = liveSources.some(s => (s.evidenceText || s.snippet || '').trim().length >= 30);
+    const hasAnyReadableContent = liveSources.some((s) => (s.evidenceText || s.snippet || '').trim().length >= 30);
 
-    console.log(`[RealtimeVerifier] Evaluating claim (chars: ${cleanClaim.length}) | Sources: ${liveSources.length} | API key configured: ${Boolean(apiKey)}`);
+    console.log(`[RealtimeVerifier] Evaluating claim (chars: ${cleanClaim.length}, lang: ${langInfo.primaryLanguage}) | Sources: ${liveSources.length} | API key configured: ${Boolean(apiKey)}`);
 
-    if (apiKey && hasAnyReadableContent && !options?.skipAi) {
+    if (apiKey && hasAnyReadableContent && !skipAi) {
       if (geminiClient.isQuotaExhausted()) {
         aiAnalysisStatus = 'QUOTA_EXHAUSTED';
-        aiNotice = '⚡ AI Engine at daily free-tier quota capacity. Verdict independently verified via live multi-source web evidence cross-referencing.';
-        console.warn('[VerifyAI] Gemini daily quota is exhausted — using deterministic live evidence evaluation.');
+        aiNotice = 'Gemini API daily free-tier quota capacity is currently exhausted. Verdict evaluated via deterministic web evidence cross-referencing.';
       } else {
-        const aiOutcome = await evaluateEvidenceWithAI(cleanClaim, liveSources, apiKey);
+        const aiOutcome = await evaluateEvidenceWithAI(cleanClaim, liveSources, langInfo);
         if (aiOutcome.result) {
           evalResult = aiOutcome.result;
           aiAnalysisStatus = 'SUCCESS';
         } else {
           aiAnalysisStatus = aiOutcome.status;
           aiNotice = aiOutcome.notice;
-          console.warn('[VerifyAI] AI evaluation unavailable/quota exceeded — using deterministic fallback.');
         }
       }
     } else if (!apiKey) {
       aiAnalysisStatus = 'INVALID_API_KEY';
-      aiNotice = 'Gemini API key is not configured on the server. Running on live web evidence.';
-      console.warn('[VerifyAI] GEMINI_API_KEY not found in environment. AI layer skipped.');
+      aiNotice = 'Gemini API key is not configured on the server. Running on deterministic web evidence evaluation.';
     }
 
     const verdict: VerificationVerdict = evalResult.verdict;
-    const verdictLabel: VerificationVerdictLabel = evalResult.verdictLabel || (
-      verdict === 'TRUE' ? 'TRUE / SUPPORTED' :
-      verdict === 'FALSE' ? 'FALSE / CONTRADICTED' :
-      verdict === 'PARTLY_TRUE' ? 'PARTLY TRUE' :
-      verdict === 'MISLEADING' ? 'MISLEADING / OUT OF CONTEXT' :
-      'UNVERIFIED / INSUFFICIENT EVIDENCE'
-    );
+    const verdictLabel: VerificationVerdictLabel =
+      evalResult.verdictLabel ||
+      (verdict === 'TRUE'
+        ? 'TRUE / SUPPORTED'
+        : verdict === 'FALSE'
+          ? 'FALSE / CONTRADICTED'
+          : verdict === 'PARTLY_TRUE'
+            ? 'PARTLY TRUE'
+            : verdict === 'MISLEADING'
+              ? 'MISLEADING / OUT OF CONTEXT'
+              : 'UNVERIFIED / INSUFFICIENT EVIDENCE');
 
-    // Show normally up to three most relevant clickable sources
     const topSources = liveSources
-      .filter(s => Boolean(s.url && s.name) && (s.relevanceScore || 0) >= 15)
-      .slice(0, 3);
-    const topSourceNames = topSources.slice(0, 3).map(s => s.name).join(', ');
+      .filter((s) => Boolean(s.url && s.name) && (s.relevanceScore || 0) >= 15)
+      .slice(0, 5);
 
+    const { supportingEvidence, contradictingEvidence, contextualEvidence, annotatedSources } =
+      classifyEvidenceStances(topSources.slice(0, 3), evalResult);
+
+    const limitations: string[] = [...(evalResult.evidenceLimitations || [])];
+    const hasHeadlineOnly = annotatedSources.some((s) => !s.contentInspected);
+    if (hasHeadlineOnly) {
+      limitations.push('Some retrieved results only exposed headlines or snippets; full underlying article text was unavailable.');
+    }
+    if (aiNotice) {
+      limitations.push(aiNotice);
+    }
+
+    const topSourceNames = annotatedSources.map((s) => s.name).join(', ');
     const signals: VerificationSignal[] = [
       {
         name: 'Claim-to-Evidence Consistency',
         status: verdict === 'TRUE' ? 'passed' : verdict === 'FALSE' ? 'failed' : 'warning',
-        score: verdict === 'TRUE' ? 95 : verdict === 'FALSE' ? 8 : 50,
-        detail: verdict === 'TRUE'
-          ? `Corroborated by verified sources (${topSourceNames || 'Primary records'}).`
-          : verdict === 'FALSE'
-            ? (evalResult.reasoning || `Contradicted by verified reports or absent from authoritative records.`)
-            : `Evidence is insufficient to reach a definitive factual determination.`,
+        detail:
+          verdict === 'TRUE'
+            ? `Corroborated by retrieved sources (${topSourceNames || 'Primary records'}).`
+            : verdict === 'FALSE'
+              ? evalResult.reasoning || 'Contradicted by retrieved reports.'
+              : 'Evidence is insufficient or conflicting to reach a definitive factual determination.',
       },
       {
-        name: 'Primary & Official Registry Alignment',
-        status: topSources.some(s => s.reliability >= 95) ? 'passed' : (topSources.length > 0 ? 'warning' : 'failed'),
-        score: topSources.filter(s => (s.reliability || 0) >= 95 && (s.evidenceText || s.snippet || '').trim().length >= 40).length >= 2 ? 96 : 60,
-        detail: `Evidence cross-referenced against authoritative sources with readable content (${topSourceNames || 'Live indexes'}).`,
+        name: 'Temporal & Context Alignment',
+        status: verdict === 'MISLEADING' ? 'warning' : 'passed',
+        detail: `Classified as ${evalResult.temporalClassification || temporal.temporalClassification}${evalResult.timeline?.eventDate ? ` (Event: ${evalResult.timeline.eventDate})` : ''}.`,
       },
       {
         name: 'Real-Time Live Web Coverage',
-        status: topSources.length >= 2 ? 'passed' : (topSources.length === 1 ? 'warning' : 'failed'),
-        score: topSources.filter(s => (s.evidenceText || s.snippet || '').trim().length >= 40).length >= 2 ? 98 : (topSources.length >= 1 ? 70 : 15),
-        detail: `Retrieved ${topSources.length} verified reference sources matching the claim.`,
+        status: annotatedSources.length >= 2 ? 'passed' : annotatedSources.length === 1 ? 'warning' : 'failed',
+        detail: `Retrieved ${annotatedSources.length} relevant source(s)${hasHeadlineOnly ? ' (includes headline/snippet-only entries)' : ' with inspected content'}.`,
       },
       {
         name: 'Fact & Entity Match Index',
-        status: verdict === 'FALSE' ? 'failed' : (verdict === 'TRUE' ? 'passed' : 'warning'),
-        score: verdict === 'FALSE' ? 12 : (verdict === 'TRUE' ? 95 : 50),
-        detail: verdict === 'FALSE'
-          ? `Key factual contradiction detected between claim and verified evidence.`
-          : verdict === 'TRUE'
-            ? `All essential factual components confirmed by live search evidence.`
-            : `Evidence is insufficient to confirm or refute the claim.`,
+        status: verdict === 'FALSE' ? 'failed' : verdict === 'TRUE' ? 'passed' : 'warning',
+        detail:
+          verdict === 'FALSE'
+            ? 'Key factual contradiction detected between claim and retrieved evidence.'
+            : verdict === 'TRUE'
+              ? 'Essential factual components aligned with retrieved evidence.'
+              : 'Evidence is insufficient to confirm or refute the claim.',
       },
     ];
 
     return {
       verdict,
       verdictLabel,
-      claimStatus: evalResult.claimStatus || (verdict === 'TRUE' ? 'CURRENTLY_SUPPORTED' : verdict === 'FALSE' ? 'FALSE_CONTRADICTED' : 'UNVERIFIED_INSUFFICIENT_EVIDENCE'),
+      claimStatus:
+        evalResult.claimStatus ||
+        (verdict === 'TRUE' ? 'CURRENTLY_SUPPORTED' : verdict === 'FALSE' ? 'FALSE_CONTRADICTED' : 'UNVERIFIED_INSUFFICIENT_EVIDENCE'),
       claimStatusLabel: evalResult.claimStatusLabel || verdictLabel,
-      timeline: evalResult.timeline,
+      detectedLanguage: evalResult.detectedLanguage || langInfo.primaryLanguage,
+      statementType: evalResult.statementType || temporal.statementType,
+      temporalClassification: evalResult.temporalClassification || temporal.temporalClassification,
+      confirmationLevel: evalResult.confirmationLevel,
+      timeline: evalResult.timeline || {
+        temporalStatus: temporal.temporalStatus,
+        temporalClassification: temporal.temporalClassification,
+      },
       score: evalResult.score,
       confidence: evalResult.confidence,
+      scoreUnavailableReason:
+        evalResult.scoreUnavailableReason ||
+        'VerifyAI reports evidence-based classifications instead of arbitrary confidence percentages.',
       directAnswer: evalResult.directAnswer || undefined,
       reasoning: evalResult.reasoning || undefined,
       queryType: isQuestion ? 'question' : 'claim',
@@ -1265,13 +1746,12 @@ export const realtimeVerifier = {
       searchTimestamp: new Date().toISOString(),
       aiAnalysisStatus,
       aiNotice,
+      evidenceLimitations: Array.from(new Set(limitations)),
       signals,
-      sources: topSources.map(s => ({
-        ...s,
-        name: decodeHtmlEntities(s.name),
-        snippet: decodeHtmlEntities(s.snippet || ''),
-      })),
+      supportingEvidence,
+      contradictingEvidence,
+      contextualEvidence,
+      sources: annotatedSources,
     };
   },
 };
-

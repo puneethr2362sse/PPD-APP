@@ -46,3 +46,5 @@ mobile/.expo/
 
 # Local database & test state
 server/data/firestore_store.json
+reports/test-summary.json
+reports/raw-test-results.json

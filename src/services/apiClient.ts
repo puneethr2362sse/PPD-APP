@@ -1,4 +1,17 @@
 const API_BASE = (import.meta.env.VITE_API_BASE_URL || '/api').replace(/\/$/, '');
+export const STORAGE_TOKEN_KEY = 'verifyai_auth_token_v1';
+
+function getAuthHeaders(): Record<string, string> {
+  try {
+    const token = localStorage.getItem(STORAGE_TOKEN_KEY);
+    if (token) {
+      return { Authorization: `Bearer ${token}` };
+    }
+  } catch {
+    // ignore storage access issues in SSR/test contexts
+  }
+  return {};
+}
 
 async function parseErrorMessage(res: Response, fallback: string): Promise<string> {
   try {
@@ -25,7 +38,9 @@ export const apiClient = {
       url += `?${searchParams.toString()}`;
     }
 
-    const headers: Record<string, string> = {};
+    const headers: Record<string, string> = {
+      ...getAuthHeaders(),
+    };
     if (params?.refresh || params?._t) {
       headers['Cache-Control'] = 'no-cache, no-store, must-revalidate';
       headers['Pragma'] = 'no-cache';
@@ -33,7 +48,7 @@ export const apiClient = {
 
     const res = await fetch(url, {
       headers,
-      cache: (params?.refresh || params?._t) ? 'no-store' : 'default',
+      cache: params?.refresh || params?._t ? 'no-store' : 'default',
     });
     if (!res.ok) {
       const errorMsg = await parseErrorMessage(res, `HTTP ${res.status}`);
@@ -47,6 +62,7 @@ export const apiClient = {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
+        ...getAuthHeaders(),
       },
       body: JSON.stringify(body),
     });
@@ -63,6 +79,7 @@ export const apiClient = {
       method: 'PUT',
       headers: {
         'Content-Type': 'application/json',
+        ...getAuthHeaders(),
       },
       body: JSON.stringify(body),
     });
@@ -83,6 +100,9 @@ export const apiClient = {
 
     const res = await fetch(url, {
       method: 'DELETE',
+      headers: {
+        ...getAuthHeaders(),
+      },
     });
 
     if (!res.ok) {
@@ -90,5 +110,5 @@ export const apiClient = {
       throw new Error(errorMsg);
     }
     return res.json();
-  }
+  },
 };

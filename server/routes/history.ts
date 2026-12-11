@@ -1,88 +1,59 @@
-import { Router, Request, Response } from 'express';
+import { Router, Response } from 'express';
 import { firestoreDB } from '../firebaseConfig.js';
+import { AuthenticatedRequest, requireAuth } from '../middleware/auth.js';
 
 export const historyRouter = Router();
 
+// All history endpoints require authenticated user identity
+historyRouter.use(requireAuth);
+
 // 1. GET USER HISTORY
-historyRouter.get('/', (req: Request, res: Response): void => {
-  const email = (req.query.email as string || '').trim().toLowerCase();
-  if (!email) {
-    res.json({ success: true, history: [] });
+historyRouter.get('/', (req: AuthenticatedRequest, res: Response): void => {
+  const authEmail = req.authUser!.email;
+  const requestedEmail = typeof req.query.email === 'string' ? req.query.email.trim().toLowerCase() : '';
+
+  if (requestedEmail && requestedEmail !== authEmail) {
+    res.status(403).json({ success: false, error: 'Cannot access another user\'s scan history.' });
     return;
   }
 
-  const scans = firestoreDB.getScansByUser(email);
+  const scans = firestoreDB.getScansByUser(authEmail);
   res.json({ success: true, history: scans });
 });
 
-// 2. DELETE SINGLE SCAN
-historyRouter.delete('/:id', (req: Request, res: Response): void => {
-  const id = String(req.params.id || '');
-  const rawEmail = req.query.email;
-  const email = (typeof rawEmail === 'string' ? rawEmail : Array.isArray(rawEmail) ? String(rawEmail[0]) : '').trim().toLowerCase();
+// 2. GET USER STATS (Real persisted user verification metrics; never fabricates confidence scores)
+historyRouter.get('/stats', (req: AuthenticatedRequest, res: Response): void => {
+  const authEmail = req.authUser!.email;
+  const requestedEmail = typeof req.query.email === 'string' ? req.query.email.trim().toLowerCase() : '';
 
-  const success = firestoreDB.deleteScan(id, email);
-  res.json({ success, message: success ? 'Scan deleted.' : 'Scan not found.' });
-});
-
-// 3. CLEAR ALL USER SCANS
-historyRouter.delete('/', (req: Request, res: Response): void => {
-  const email = (req.query.email as string || '').trim().toLowerCase();
-  if (!email) {
-    res.status(400).json({ success: false, error: 'Email required.' });
+  if (requestedEmail && requestedEmail !== authEmail) {
+    res.status(403).json({ success: false, error: 'Cannot access another user\'s stats.' });
     return;
   }
 
-  const count = firestoreDB.clearUserScans(email);
-  res.json({ success: true, clearedCount: count });
-});
+  const allScans = firestoreDB.getScansByUser(authEmail);
 
-// 4. GET USER STATS (Real persisted user verification metrics)
-historyRouter.get('/stats', (req: Request, res: Response): void => {
-  const email = (req.query.email as string || '').trim().toLowerCase();
-  if (!email) {
-    res.json({
-      success: true,
-      stats: {
-        totalScans: 0,
-        realCount: 0,
-        fakeCount: 0,
-        unverifiedCount: 0,
-        trustRating: 0,
-      }
-    });
-    return;
-  }
-
-  const allScans = firestoreDB.getScansByUser(email);
-
-  // Preloaded sample cards, hardcoded examples, trending feed items, and demo content must not increase stats
-  const userScans = allScans.filter((s: any) =>
-    !s.isSample &&
-    !s.isDemo &&
-    !String(s.id).startsWith('scan_puneeth_') &&
-    !String(s.id).startsWith('sample_')
+  const userScans = allScans.filter(
+    (s: any) =>
+      !s.isSample &&
+      !s.isDemo &&
+      !String(s.id).startsWith('scan_puneeth_') &&
+      !String(s.id).startsWith('sample_')
   );
 
   const totalScans = userScans.length;
-  // TRUE or REAL verdicts count as Real Verified
   const realCount = userScans.filter((s: any) => s.verdict === 'REAL' || s.verdict === 'TRUE').length;
-  // FALSE or FAKE verdicts count as Fakes Detected
   const fakeCount = userScans.filter((s: any) => s.verdict === 'FAKE' || s.verdict === 'FALSE').length;
-  // NOT ENOUGH EVIDENCE or UNVERIFIED are kept separate; never classified as TRUE or FALSE
-  const unverifiedCount = userScans.filter((s: any) => s.verdict === 'UNVERIFIED' || s.verdict === 'NOT ENOUGH EVIDENCE').length;
+  const unverifiedCount = userScans.filter(
+    (s: any) => s.verdict === 'UNVERIFIED' || s.verdict === 'NOT ENOUGH EVIDENCE'
+  ).length;
 
-  // Legitimate Trust Rating calculated from genuine persisted verification data
-  let trustRating = 0;
-  if (totalScans > 0) {
-    const totalConfidence = userScans.reduce((sum: number, s: any) => {
-      const conf = typeof s.confidence === 'number' && !isNaN(s.confidence)
-        ? s.confidence
-        : (s.verdict === 'REAL' || s.verdict === 'TRUE' ? 95 : s.verdict === 'FAKE' || s.verdict === 'FALSE' ? 90 : 50);
-      return sum + conf;
-    }, 0);
-    trustRating = Math.round(totalConfidence / totalScans);
-  }
+  // Compute trustRating only from scans that explicitly carry a measured numeric confidence
+  const scoredScans = userScans.filter((s: any) => typeof s.confidence === 'number' && !isNaN(s.confidence));
+  const trustRating =
+    scoredScans.length > 0
+      ? Math.round(scoredScans.reduce((sum: number, s: any) => sum + s.confidence, 0) / scoredScans.length)
+      : 0;
 
   res.json({
     success: true,
@@ -92,6 +63,58 @@ historyRouter.get('/stats', (req: Request, res: Response): void => {
       fakeCount,
       unverifiedCount,
       trustRating,
-    }
+    },
   });
+});
+
+// 3. GET SINGLE SCAN BY ID (Supports Result Page refresh without trusting arbitrary email)
+historyRouter.get('/:id', (req: AuthenticatedRequest, res: Response): void => {
+  const authEmail = req.authUser!.email;
+  const id = String(req.params.id || '').trim();
+  if (!id) {
+    res.status(400).json({ success: false, error: 'Scan ID is required.' });
+    return;
+  }
+
+  const scan = firestoreDB.getScanByIdForUser(id, authEmail);
+  if (!scan) {
+    res.status(404).json({ success: false, error: 'Scan record not found.' });
+    return;
+  }
+
+  res.json({ success: true, result: scan });
+});
+
+// 4. DELETE SINGLE SCAN
+historyRouter.delete('/:id', (req: AuthenticatedRequest, res: Response): void => {
+  const authEmail = req.authUser!.email;
+  const id = String(req.params.id || '').trim();
+  const rawEmail = req.query.email;
+  const requestedEmail = (
+    typeof rawEmail === 'string' ? rawEmail : Array.isArray(rawEmail) ? String(rawEmail[0]) : ''
+  )
+    .trim()
+    .toLowerCase();
+
+  if (requestedEmail && requestedEmail !== authEmail) {
+    res.status(403).json({ success: false, error: 'Cannot delete another user\'s scan.' });
+    return;
+  }
+
+  const success = firestoreDB.deleteScan(id, authEmail);
+  res.json({ success, message: success ? 'Scan deleted.' : 'Scan not found.' });
+});
+
+// 5. CLEAR ALL USER SCANS
+historyRouter.delete('/', (req: AuthenticatedRequest, res: Response): void => {
+  const authEmail = req.authUser!.email;
+  const requestedEmail = typeof req.query.email === 'string' ? req.query.email.trim().toLowerCase() : '';
+
+  if (requestedEmail && requestedEmail !== authEmail) {
+    res.status(403).json({ success: false, error: 'Cannot clear another user\'s history.' });
+    return;
+  }
+
+  const count = firestoreDB.clearUserScans(authEmail);
+  res.json({ success: true, clearedCount: count });
 });

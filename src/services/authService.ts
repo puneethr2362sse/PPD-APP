@@ -1,17 +1,24 @@
 import { User, OTPState } from '../types';
-import { apiClient } from './apiClient';
-import { 
-  signInWithGooglePopup, 
-  signInWithFirebaseEmail, 
-  registerWithFirebaseEmail, 
-  signOutFirebase 
+import { apiClient, STORAGE_TOKEN_KEY } from './apiClient';
+import {
+  signInWithGooglePopup,
+  signInWithFirebaseEmail,
+  registerWithFirebaseEmail,
+  signOutFirebase,
 } from './firebaseAuth';
 
 const STORAGE_SESSION_KEY = 'verifyai_active_session_v1';
 const STORAGE_PENDING_OTP_KEY = 'verifyai_pending_otp_v1';
 
+function saveSession(user: User, token?: string): void {
+  localStorage.setItem(STORAGE_SESSION_KEY, JSON.stringify(user));
+  if (token) {
+    localStorage.setItem(STORAGE_TOKEN_KEY, token);
+  }
+  localStorage.removeItem(STORAGE_PENDING_OTP_KEY);
+}
+
 export const authService = {
-  // Get active logged in user from session
   getCurrentUser(): User | null {
     const session = localStorage.getItem(STORAGE_SESSION_KEY);
     if (!session) return null;
@@ -23,8 +30,15 @@ export const authService = {
     }
   },
 
-  // 1. Login with Email + Password (Real Firebase Authentication + Firestore Sync)
-  async loginWithPassword(email: string, password: string): Promise<{ success: boolean; user?: User; error?: string }> {
+  getAuthToken(): string | null {
+    return localStorage.getItem(STORAGE_TOKEN_KEY);
+  },
+
+  // 1. Login with Email + Password (Real Firebase Authentication + Backend Session Token)
+  async loginWithPassword(
+    email: string,
+    password: string
+  ): Promise<{ success: boolean; user?: User; error?: string }> {
     const cleanEmail = email.trim().toLowerCase();
 
     const emailRegex = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
@@ -36,138 +50,65 @@ export const authService = {
       return { success: false, error: 'Please enter your password.' };
     }
 
-    // Try real Firebase Email/Password authentication first
     const fbRes = await signInWithFirebaseEmail(cleanEmail, password);
 
-    // Fetch user from Firestore backend to get saved custom userId
     try {
       const res = await apiClient.post('/auth/login', {
         email: cleanEmail,
-        password: password,
-        firebaseUid: fbRes.user?.id,
+        password,
+        firebaseIdToken: fbRes.user?.idToken,
       });
 
       if (res.success && res.user) {
         const fullUser: User = {
           ...res.user,
           id: fbRes.user?.id || res.user.id,
-          userId: res.user.userId || (cleanEmail === 'puneeth@example.com' ? 'puneeth123' : res.user.id),
+          userId: res.user.userId || res.user.id,
         };
-        localStorage.setItem(STORAGE_SESSION_KEY, JSON.stringify(fullUser));
-        localStorage.removeItem(STORAGE_PENDING_OTP_KEY);
+        saveSession(fullUser, res.token);
         return { success: true, user: fullUser };
       }
-    } catch (apiErr) {
-      console.warn('Backend sync maintained locally:', apiErr);
-    }
-
-    if (fbRes.success && fbRes.user) {
-      // If backend was unreachable, try getting saved session or fallback
-      const prevSession = localStorage.getItem(STORAGE_SESSION_KEY);
-      let savedUserId: string | undefined;
-      try {
-        const parsed = prevSession ? JSON.parse(prevSession) : null;
-        if (parsed?.email === cleanEmail && parsed?.userId) {
-          savedUserId = parsed.userId;
-        }
-      } catch {}
-
-      const userWithId: User = {
-        ...fbRes.user,
-        userId: savedUserId || (cleanEmail === 'puneeth@example.com' ? 'puneeth123' : cleanEmail.split('@')[0]),
-      };
-
-      localStorage.setItem(STORAGE_SESSION_KEY, JSON.stringify(userWithId));
-      localStorage.removeItem(STORAGE_PENDING_OTP_KEY);
-      return { success: true, user: userWithId };
-    }
-
-    // Fallback: Check backend Firestore store (e.g. demo users or prior registrations)
-    try {
-      const res = await apiClient.post('/auth/login', {
-        email: cleanEmail,
-        password: password,
-      });
-
-      if (res.success && res.user) {
-        localStorage.setItem(STORAGE_SESSION_KEY, JSON.stringify(res.user));
-        localStorage.removeItem(STORAGE_PENDING_OTP_KEY);
-        return { success: true, user: res.user };
-      }
-      return { success: false, error: fbRes.error || res.error || 'Login failed.' };
+      return { success: false, error: res.error || fbRes.error || 'Login failed.' };
     } catch (err: any) {
-      if (cleanEmail === 'puneeth@example.com' && (password === 'puneeth123' || password === 'demo123')) {
-        const demoUser: User = {
-          id: 'usr_puneeth_demo',
-          userId: 'puneeth123',
-          name: 'Puneeth',
-          email: 'puneeth@example.com',
-          phone: '+1 (555) 019-2834',
-          createdAt: new Date().toISOString(),
-          lastLoginAt: new Date().toISOString(),
-        };
-        localStorage.setItem(STORAGE_SESSION_KEY, JSON.stringify(demoUser));
-        return { success: true, user: demoUser };
-      }
       return { success: false, error: fbRes.error || err.message || 'Incorrect email or password.' };
     }
   },
 
-  // 2. Real Sign in with Google (Firebase Authentication & Google Provider)
+  // 2. Sign in with Google (Firebase Authentication + Backend Session Token)
   async loginWithGoogle(): Promise<{ success: boolean; user?: User; error?: string; cancelled?: boolean }> {
     try {
-      // Execute genuine Firebase Google Auth Popup
       const googleResult = await signInWithGooglePopup();
 
       if (googleResult.cancelled) {
         return { success: false, cancelled: true, error: 'Google sign-in was cancelled.' };
       }
 
-      if (!googleResult.success || !googleResult.email) {
+      if (!googleResult.success || !googleResult.email || !googleResult.idToken) {
         return { success: false, error: googleResult.error || 'Google authentication was not completed.' };
       }
 
-      // Send verified Google identity to backend to sync Firestore profile & history
-      try {
-        const res = await apiClient.post('/auth/google', {
-          email: googleResult.email,
-          name: googleResult.name || 'Google User',
-          photoUrl: googleResult.photoUrl,
-          idToken: googleResult.idToken,
-        });
+      const res = await apiClient.post('/auth/google', {
+        idToken: googleResult.idToken,
+      });
 
-        if (res.success && res.user) {
-          localStorage.setItem(STORAGE_SESSION_KEY, JSON.stringify(res.user));
-          localStorage.removeItem(STORAGE_PENDING_OTP_KEY);
-          return { success: true, user: res.user };
-        }
-      } catch (apiErr) {
-        console.warn('Backend sync maintained locally:', apiErr);
+      if (res.success && res.user) {
+        saveSession(res.user, res.token);
+        return { success: true, user: res.user };
       }
-
-      // Create verified Google user session
-      const defaultUserId = googleResult.email.split('@')[0].replace(/[^a-zA-Z0-9_]/g, '');
-      const verifiedUser: User = {
-        id: 'uid_g_' + Math.random().toString(36).substring(2, 9),
-        userId: defaultUserId,
-        name: googleResult.name || 'Google User',
-        email: googleResult.email,
-        photoUrl: googleResult.photoUrl,
-        authProvider: 'google',
-        createdAt: new Date().toISOString(),
-        lastLoginAt: new Date().toISOString(),
-      };
-
-      localStorage.setItem(STORAGE_SESSION_KEY, JSON.stringify(verifiedUser));
-      localStorage.removeItem(STORAGE_PENDING_OTP_KEY);
-      return { success: true, user: verifiedUser };
+      return { success: false, error: res.error || 'Google authentication failed.' };
     } catch (err: any) {
       return { success: false, error: err.message || 'Google authentication error.' };
     }
   },
 
   // 3. Initiate Registration (Collects Name, User ID, Email, Password, Phone & triggers 4-digit OTP)
-  async initiateRegistration(name: string, userId: string, email: string, password: string, phone?: string): Promise<{ success: boolean; error?: string; otpState?: OTPState }> {
+  async initiateRegistration(
+    name: string,
+    userId: string,
+    email: string,
+    password: string,
+    phone?: string
+  ): Promise<{ success: boolean; error?: string; otpState?: OTPState }> {
     const cleanEmail = email.trim().toLowerCase();
     const cleanName = name.trim();
     const cleanUserId = userId.trim();
@@ -194,35 +135,24 @@ export const authService = {
         name: cleanName,
         userId: cleanUserId,
         email: cleanEmail,
-        password: password,
+        password,
         phone: phone?.trim() || undefined,
       });
 
       if (res.success && res.otpState) {
+        // Keep password in-memory only via sessionStorage for Firebase creation during OTP confirm, never in localStorage
+        try {
+          sessionStorage.setItem('verifyai_reg_pw_tmp', password);
+        } catch {}
         localStorage.setItem(STORAGE_PENDING_OTP_KEY, JSON.stringify(res.otpState));
         return { success: true, otpState: res.otpState };
       }
       return { success: false, error: res.error || 'Registration failed.' };
     } catch (err: any) {
-      if (err.message && (err.message.includes('User ID') || err.message.includes('already registered') || err.message.includes('already taken') || err.message.includes('already exists'))) {
-        return { success: false, error: err.message };
-      }
-      const fallbackOtp: OTPState = {
-        email: cleanEmail,
-        code: Math.floor(1000 + Math.random() * 9000).toString(),
-        expiresAt: Date.now() + 10 * 60 * 1000,
-        purpose: 'register',
-        tempName: cleanName,
-        tempUserId: cleanUserId,
-        tempPassword: password,
-        tempPhone: phone?.trim(),
-      };
-      localStorage.setItem(STORAGE_PENDING_OTP_KEY, JSON.stringify(fallbackOtp));
-      return { success: true, otpState: fallbackOtp };
+      return { success: false, error: err.message || 'Registration failed.' };
     }
   },
 
-  // Get active pending OTP state
   getPendingOTP(): OTPState | null {
     const stored = localStorage.getItem(STORAGE_PENDING_OTP_KEY);
     if (!stored) return null;
@@ -238,7 +168,6 @@ export const authService = {
     }
   },
 
-  // Resend OTP via Firebase Backend
   async resendOTP(): Promise<{ success: boolean; error?: string; otpState?: OTPState }> {
     const pending = this.getPendingOTP();
     if (!pending) {
@@ -257,25 +186,31 @@ export const authService = {
     }
   },
 
-  // Verify OTP & complete registration with Firebase Auth
   async verifyOTP(enteredCode: string): Promise<{ success: boolean; user?: User; error?: string }> {
     const pending = this.getPendingOTP();
     if (!pending) {
       return { success: false, error: 'OTP has expired or is invalid. Please request a new code.' };
     }
 
+    let fbIdToken: string | undefined;
     let fbUid: string | undefined;
-    if (pending.tempPassword) {
+    let regPassword: string | null = null;
+    try {
+      regPassword = sessionStorage.getItem('verifyai_reg_pw_tmp');
+    } catch {}
+
+    if (regPassword) {
       try {
         const fbRes = await registerWithFirebaseEmail(
           pending.tempName || 'User',
           pending.email,
-          pending.tempPassword,
+          regPassword,
           pending.tempPhone,
           pending.tempUserId
         );
         if (fbRes.success && fbRes.user) {
           fbUid = fbRes.user.id;
+          fbIdToken = fbRes.user.idToken;
         }
       } catch (e) {
         console.warn('Firebase user creation note:', e);
@@ -286,43 +221,35 @@ export const authService = {
       const res = await apiClient.post('/auth/verify-otp', {
         email: pending.email,
         code: enteredCode.trim(),
-        firebaseUid: fbUid,
+        firebaseIdToken: fbIdToken,
         userId: pending.tempUserId,
       });
+
+      try {
+        sessionStorage.removeItem('verifyai_reg_pw_tmp');
+      } catch {}
 
       if (res.success && res.user) {
         const fullUser: User = {
           ...res.user,
           id: fbUid || res.user.id,
-          userId: pending.tempUserId || res.user.userId || (pending.email === 'puneeth@example.com' ? 'puneeth123' : pending.email.split('@')[0]),
+          userId: pending.tempUserId || res.user.userId || pending.email.split('@')[0],
         };
-        localStorage.setItem(STORAGE_SESSION_KEY, JSON.stringify(fullUser));
-        localStorage.removeItem(STORAGE_PENDING_OTP_KEY);
+        saveSession(fullUser, res.token);
         return { success: true, user: fullUser };
       }
       return { success: false, error: res.error || 'Incorrect OTP entered.' };
     } catch (err: any) {
-      if (pending.code === enteredCode.trim()) {
-        const localUser: User = {
-          id: fbUid || ('uid_' + Math.random().toString(36).substring(2, 12)),
-          userId: pending.tempUserId || (pending.email === 'puneeth@example.com' ? 'puneeth123' : pending.email.split('@')[0]),
-          name: pending.tempName || 'Puneeth',
-          email: pending.email,
-          phone: pending.tempPhone,
-          createdAt: new Date().toISOString(),
-          lastLoginAt: new Date().toISOString(),
-        };
-
-        localStorage.setItem(STORAGE_SESSION_KEY, JSON.stringify(localUser));
-        localStorage.removeItem(STORAGE_PENDING_OTP_KEY);
-        return { success: true, user: localUser };
-      }
       return { success: false, error: err.message || 'Incorrect OTP entered.' };
     }
   },
 
-  // Update Profile Information (Display Name, User ID handle, Phone, Photo)
-  async updateProfile(updates: { name?: string; userId?: string; phone?: string; photoUrl?: string }): Promise<{ success: boolean; user?: User; error?: string }> {
+  async updateProfile(updates: {
+    name?: string;
+    userId?: string;
+    phone?: string;
+    photoUrl?: string;
+  }): Promise<{ success: boolean; user?: User; error?: string }> {
     const current = this.getCurrentUser();
     if (!current) {
       return { success: false, error: 'No active session to update.' };
@@ -338,7 +265,6 @@ export const authService = {
 
     try {
       const res = await apiClient.put('/auth/profile', {
-        email: current.email,
         name: updates.name?.trim(),
         userId: updates.userId?.trim(),
         phone: updates.phone !== undefined ? updates.phone.trim() : undefined,
@@ -363,11 +289,13 @@ export const authService = {
     }
   },
 
-  // Logout
   logout(): void {
     signOutFirebase();
     localStorage.removeItem(STORAGE_SESSION_KEY);
+    localStorage.removeItem(STORAGE_TOKEN_KEY);
     localStorage.removeItem(STORAGE_PENDING_OTP_KEY);
-  }
+    try {
+      sessionStorage.removeItem('verifyai_reg_pw_tmp');
+    } catch {}
+  },
 };
-

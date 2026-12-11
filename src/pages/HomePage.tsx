@@ -162,7 +162,7 @@ export const HomePage: React.FC = () => {
                 <span>Quick Fact-Check</span>
               </div>
               <p className="text-xs text-slate-300 mb-4">
-                Got a suspicious headline or message? Paste it for instant 0/100 or 100/100 scoring.
+                Got a suspicious headline or message? Paste it for instant evidence-based verification.
               </p>
               <Link
                 to="/scan/text"

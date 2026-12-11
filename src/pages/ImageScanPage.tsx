@@ -222,8 +222,8 @@ export const ImageScanPage: React.FC = () => {
       addScan(result);
       setIsScanning(false);
 
-      // Navigate to detailed result page
-      navigate(`/result`, { state: { result } });
+      // Navigate to detailed result page with scan ID for refresh resilience
+      navigate(`/result?id=${encodeURIComponent(result.id)}`, { state: { result } });
     } catch (err: any) {
       setIsScanning(false);
       showToast(err.message || 'Image scan failed. Please try again.', 'error');
@@ -247,7 +247,7 @@ export const ImageScanPage: React.FC = () => {
               <span>Image & Deepfake Forensics</span>
             </h1>
             <p className="text-xs sm:text-sm text-slate-400">
-              Detect synthetic AI diffusion, cloned artifacts, and Error Level Analysis (ELA) anomalies.
+              Explain image content, extract multilingual text & claims, inspect visual authenticity, and audit file metadata.
             </p>
           </div>
         </div>
@@ -256,7 +256,7 @@ export const ImageScanPage: React.FC = () => {
       {isScanning ? (
         <ScanLaserOverlay
           type="IMAGE"
-          label="Running Error Level Analysis (ELA), GAN latent pattern matching, and EXIF quantization checks..."
+          label="Explaining image contents, extracting multilingual text & claims, inspecting visual authenticity, and auditing metadata..."
         />
       ) : (
         <div className="space-y-6">
@@ -347,7 +347,7 @@ export const ImageScanPage: React.FC = () => {
                 <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-2">
                   <div className="text-xs text-slate-400 flex items-center gap-1.5">
                     <Sparkles className="w-3.5 h-3.5 text-brand-cyan" />
-                    <span>Neural vision models will test for AI generation signatures.</span>
+                    <span>Runs Explain This Image, multilingual OCR claim verification, and visual authenticity screening.</span>
                   </div>
 
                   <div className="flex items-center gap-3 w-full sm:w-auto">

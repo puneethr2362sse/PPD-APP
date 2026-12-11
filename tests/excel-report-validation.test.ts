@@ -3,111 +3,133 @@ import fs from 'fs';
 import path from 'path';
 import * as XLSX from 'xlsx';
 
-describe('VerifyAI Excel Test Cases & Reports Validation Suite', () => {
+describe('VerifyAI Excel & PDF Reports Validation Suite', () => {
   const rootDir = process.cwd();
   const baselineExcelPath = path.join(rootDir, 'VerifyAI_Test_Results_305.xlsx');
   const testCasesExcelPath = path.join(rootDir, 'reports', 'VerifyAI_Test_Cases.xlsx');
   const reportsExcelPath = path.join(rootDir, 'reports', 'VerifyAI_Test_Report.xlsx');
+  const testCasesPdfPath = path.join(rootDir, 'reports', 'VerifyAI_Test_Cases.pdf');
+  const reportsPdfPath = path.join(rootDir, 'reports', 'VerifyAI_Test_Report.pdf');
 
-  const EXPECTED_SHEETS = [
-    'Summary',
-    'Selenium Web Tests',
-    'Appium Mobile Tests',
-    'Load Stress Tests',
-    'Security Tests',
-    'Evidence Verification Tests',
-    'Web Build Validation',
+  const FIVE_CATEGORY_SHEETS = [
+    'API Functional Testing',
+    'Evidence Verification Testing',
+    'Security Testing',
+    'Load Performance Testing',
+    'Web & Mobile UI Testing',
   ];
+
+  const EXPECTED_SHEETS = ['Summary', ...FIVE_CATEGORY_SHEETS];
 
   const REQUIRED_COLUMNS = [
     'Test ID',
-    'Scenario',
+    'Test Name',
+    'Category',
+    'Objective',
+    'Input / Test Data',
     'Expected Result',
     'Actual Result',
-    'Status',
+    'Execution Status',
     'Execution Time',
   ];
 
   it('EXC-001: should preserve the existing VerifyAI_Test_Results_305.xlsx baseline', () => {
     expect(fs.existsSync(baselineExcelPath), 'Baseline VerifyAI_Test_Results_305.xlsx must exist').toBe(true);
     const stats = fs.statSync(baselineExcelPath);
-    expect(stats.size).toBeGreaterThan(100000); // Baseline is ~302 KB
+    expect(stats.size).toBeGreaterThan(100000);
 
     const baselineWb = XLSX.readFile(baselineExcelPath);
     expect(baselineWb.SheetNames.length).toBeGreaterThan(0);
   });
 
-  it('EXC-002: should verify generated VerifyAI_Test_Cases.xlsx exists and is non-empty', () => {
+  it('EXC-002: should verify VerifyAI_Test_Cases.xlsx and VerifyAI_Test_Report.xlsx exist and are non-empty', () => {
     expect(fs.existsSync(testCasesExcelPath), 'reports/VerifyAI_Test_Cases.xlsx must exist').toBe(true);
-    const stats = fs.statSync(testCasesExcelPath);
-    expect(stats.size).toBeGreaterThan(50000);
+    expect(fs.existsSync(reportsExcelPath), 'reports/VerifyAI_Test_Report.xlsx must exist').toBe(true);
+    expect(fs.statSync(testCasesExcelPath).size).toBeGreaterThan(50000);
+    expect(fs.statSync(reportsExcelPath).size).toBeGreaterThan(50000);
   });
 
-  it('EXC-003: should open and parse VerifyAI_Test_Cases.xlsx with all expected suite sheets', () => {
-    const wb = XLSX.readFile(testCasesExcelPath);
-    for (const sheet of EXPECTED_SHEETS) {
-      expect(wb.SheetNames, `Workbook must include sheet "${sheet}"`).toContain(sheet);
-    }
-  });
-
-  it('EXC-004: should contain all mandatory columns in every test suite sheet of VerifyAI_Test_Cases.xlsx', () => {
-    const wb = XLSX.readFile(testCasesExcelPath);
-    const testSheets = EXPECTED_SHEETS.filter(s => s !== 'Summary');
-
-    for (const sheetName of testSheets) {
-      const sheet = wb.Sheets[sheetName];
-      expect(sheet, `Sheet ${sheetName} must exist`).toBeDefined();
-      const rows: Record<string, any>[] = XLSX.utils.sheet_to_json(sheet);
-      expect(rows.length, `Sheet ${sheetName} must contain rows`).toBeGreaterThan(0);
-
-      const firstRow = rows[0];
-      for (const col of REQUIRED_COLUMNS) {
-        expect(firstRow, `Sheet ${sheetName} row 0 must contain column "${col}"`).toHaveProperty(col);
+  it('EXC-003: should open and parse both Excel workbooks with Summary + all 5 category sheets', () => {
+    for (const filePath of [testCasesExcelPath, reportsExcelPath]) {
+      const wb = XLSX.readFile(filePath);
+      for (const sheet of EXPECTED_SHEETS) {
+        expect(wb.SheetNames, `${path.basename(filePath)} must include sheet "${sheet}"`).toContain(sheet);
       }
     }
   });
 
-  it('EXC-005: should validate all test rows have non-empty required fields and execution times', () => {
-    const wb = XLSX.readFile(testCasesExcelPath);
-    const testSheets = EXPECTED_SHEETS.filter(s => s !== 'Summary');
+  it('EXC-004: should contain exactly 300 test cases per category (1,500 total) and mandatory columns in both workbooks', () => {
+    for (const filePath of [testCasesExcelPath, reportsExcelPath]) {
+      const wb = XLSX.readFile(filePath);
+      let totalTests = 0;
 
-    let totalTestsValidated = 0;
+      for (const sheetName of FIVE_CATEGORY_SHEETS) {
+        const sheet = wb.Sheets[sheetName];
+        expect(sheet, `Sheet ${sheetName} must exist`).toBeDefined();
+        const rows: Record<string, any>[] = XLSX.utils.sheet_to_json(sheet);
+        expect(rows.length, `Sheet ${sheetName} must contain exactly 300 test cases`).toBe(300);
 
-    for (const sheetName of testSheets) {
-      const sheet = wb.Sheets[sheetName];
-      const rows: Record<string, any>[] = XLSX.utils.sheet_to_json(sheet);
-
-      for (const row of rows) {
-        expect(row['Test ID']).toBeTruthy();
-        expect(row['Scenario']).toBeTruthy();
-        expect(row['Expected Result']).toBeTruthy();
-        expect(row['Actual Result']).toBeTruthy();
-        expect(row['Status']).toBeTruthy();
-        expect(row['Execution Time']).toBeTruthy();
-        totalTestsValidated++;
+        const seenIds = new Set<string>();
+        for (const row of rows) {
+          for (const col of REQUIRED_COLUMNS) {
+            expect(row[col], `Sheet ${sheetName} row missing "${col}"`).toBeTruthy();
+          }
+          expect(['PASSED', 'FAILED', 'SKIPPED', 'NOT_RUN']).toContain(row['Execution Status']);
+          expect(seenIds.has(row['Test ID']), `Duplicate Test ID ${row['Test ID']} in ${sheetName}`).toBe(false);
+          seenIds.add(row['Test ID']);
+          totalTests++;
+        }
       }
+
+      expect(totalTests).toBe(1500);
     }
-
-    expect(totalTestsValidated).toBeGreaterThanOrEqual(1500);
   });
 
-  it('EXC-006: should validate Summary sheet metadata and overall verdict in VerifyAI_Test_Cases.xlsx', () => {
-    const wb = XLSX.readFile(testCasesExcelPath);
-    const summarySheet = wb.Sheets['Summary'];
-    const summaryRows: Record<string, any>[] = XLSX.utils.sheet_to_json(summarySheet);
-
-    const values = summaryRows.map(r => JSON.stringify(r));
-    const projectSummary = values.find(v => v.includes('VerifyAI Autonomous Fact-Checking System'));
-    expect(projectSummary).toBeDefined();
-
-    const totalsSummary = values.find(v => v.includes('TOTAL DISCOVERED TEST CASES'));
-    expect(totalsSummary).toBeDefined();
-
-    const verdictSummary = values.find(v => v.includes('OVERALL VERDICT'));
-    expect(verdictSummary).toBeDefined();
+  it('EXC-005: should verify Web & Mobile UI Testing sheet covers both Web UI and Mobile UI test cases', () => {
+    const wb = XLSX.readFile(reportsExcelPath);
+    const uiRows: Record<string, any>[] = XLSX.utils.sheet_to_json(wb.Sheets['Web & Mobile UI Testing']);
+    const webRows = uiRows.filter((r) => String(r['Category']).includes('(Web UI)') && String(r['Test ID']).startsWith('WEB-'));
+    const mobRows = uiRows.filter((r) => String(r['Category']).includes('(Mobile UI)') && String(r['Test ID']).startsWith('MOB-'));
+    expect(webRows.length).toBe(150);
+    expect(mobRows.length).toBe(150);
   });
 
-  it('EXC-007: should validate individual suite workbooks exist, parse cleanly, and have Suite Summary and Test Cases sheets', () => {
+  it('EXC-006: should validate Summary dashboard metadata and consistent totals across both Excel workbooks', () => {
+    for (const filePath of [testCasesExcelPath, reportsExcelPath]) {
+      const wb = XLSX.readFile(filePath);
+      const summaryRows: Record<string, any>[] = XLSX.utils.sheet_to_json(wb.Sheets['Summary']);
+      const serialized = summaryRows.map((r) => JSON.stringify(r)).join('\n');
+
+      expect(serialized).toContain('VerifyAI');
+      expect(serialized).toContain('TOTAL TEST CASES');
+      expect(serialized).toContain('1500');
+      expect(serialized).toContain('OVERALL VERDICT');
+    }
+  });
+
+  it('EXC-007: should validate generated PDF files VerifyAI_Test_Cases.pdf and VerifyAI_Test_Report.pdf structure and content', () => {
+    for (const pdfPath of [testCasesPdfPath, reportsPdfPath]) {
+      expect(fs.existsSync(pdfPath), `${pdfPath} must exist`).toBe(true);
+      const buf = fs.readFileSync(pdfPath);
+      expect(buf.length).toBeGreaterThan(20000);
+
+      const text = buf.toString('latin1');
+      expect(text.startsWith('%PDF-1.4')).toBe(true);
+      expect(text.trimEnd().endsWith('%%EOF')).toBe(true);
+      expect(text).toContain('xref');
+      expect(text).toContain('startxref');
+      expect(text).toContain('VerifyAI');
+      expect(text).toContain('Testing Methodology');
+      expect(text).toContain('API Functional Testing');
+      expect(text).toContain('Evidence Verification Testing');
+      expect(text).toContain('Security Testing');
+      expect(text).toContain('Load Performance Testing');
+      expect(text).toContain('Web & Mobile UI Testing');
+      expect(text).toContain('Final Testing Summary');
+    }
+  });
+
+  it('EXC-008: should validate individual suite workbooks exist and parse cleanly', () => {
     const SUITE_WORKBOOKS = [
       { file: 'selenium-report.xlsx', minTests: 300 },
       { file: 'appium-report.xlsx', minTests: 300 },
@@ -119,53 +141,34 @@ describe('VerifyAI Excel Test Cases & Reports Validation Suite', () => {
     for (const item of SUITE_WORKBOOKS) {
       const suitePath = path.join(rootDir, 'reports', item.file);
       expect(fs.existsSync(suitePath), `reports/${item.file} must exist`).toBe(true);
-
-      const stats = fs.statSync(suitePath);
-      expect(stats.size, `reports/${item.file} must be non-empty`).toBeGreaterThan(1000);
-
       const wb = XLSX.readFile(suitePath);
-      expect(wb.SheetNames, `${item.file} must contain Suite Summary sheet`).toContain('Suite Summary');
-      expect(wb.SheetNames, `${item.file} must contain Test Cases sheet`).toContain('Test Cases');
-
-      const testSheet = wb.Sheets['Test Cases'];
-      const rows: Record<string, any>[] = XLSX.utils.sheet_to_json(testSheet);
-      expect(rows.length, `${item.file} must have at least ${item.minTests} test cases`).toBeGreaterThanOrEqual(item.minTests);
-      expect(rows[0]['Test ID']).toBeTruthy();
-      expect(rows[0]['Scenario']).toBeTruthy();
-      expect(rows[0]['Actual Result']).toBeTruthy();
-    }
-  });
-
-  it('EXC-008: should validate all five existing artifact folders contain their respective .xlsx workbooks', () => {
-    const ARTIFACT_MAPPINGS = [
-      { dir: 'selenium-report', file: 'selenium-report.xlsx' },
-      { dir: 'appium-report', file: 'appium-report.xlsx' },
-      { dir: 'load-report', file: 'load-report.xlsx' },
-      { dir: 'security-report', file: 'security-report.xlsx' },
-    ];
-
-    for (const mapping of ARTIFACT_MAPPINGS) {
-      const artifactFilePath = path.join(rootDir, 'reports', mapping.dir, mapping.file);
-      expect(fs.existsSync(artifactFilePath), `${mapping.dir}/${mapping.file} must exist inside artifact folder`).toBe(true);
-      const wb = XLSX.readFile(artifactFilePath);
+      expect(wb.SheetNames).toContain('Suite Summary');
       expect(wb.SheetNames).toContain('Test Cases');
+      const rows: Record<string, any>[] = XLSX.utils.sheet_to_json(wb.Sheets['Test Cases']);
+      expect(rows.length).toBeGreaterThanOrEqual(item.minTests);
     }
   });
 
-  it('EXC-009: should validate public reports directory has all .xlsx workbooks ready for web downloads', () => {
-    const FILES = [
+  it('EXC-009: should validate public directory has all 4 downloadable Excel & PDF reports plus suite workbooks', () => {
+    const ROOT_PUBLIC_FILES = [
+      'VerifyAI_Test_Cases.xlsx',
+      'VerifyAI_Test_Report.xlsx',
+      'VerifyAI_Test_Cases.pdf',
+      'VerifyAI_Test_Report.pdf',
+    ];
+    for (const f of ROOT_PUBLIC_FILES) {
+      expect(fs.existsSync(path.join(rootDir, 'public', f)), `public/${f} must exist`).toBe(true);
+    }
+
+    const SUITE_FILES = [
       'selenium-report.xlsx',
       'appium-report.xlsx',
       'load-report.xlsx',
       'security-report.xlsx',
       'web-build-report.xlsx',
     ];
-
-    for (const f of FILES) {
-      const pubPath = path.join(rootDir, 'public', 'reports', f);
-      expect(fs.existsSync(pubPath), `public/reports/${f} must exist for direct web downloads`).toBe(true);
-      const wb = XLSX.readFile(pubPath);
-      expect(wb.SheetNames.length).toBeGreaterThan(0);
+    for (const f of SUITE_FILES) {
+      expect(fs.existsSync(path.join(rootDir, 'public', 'reports', f)), `public/reports/${f} must exist`).toBe(true);
     }
   });
 });

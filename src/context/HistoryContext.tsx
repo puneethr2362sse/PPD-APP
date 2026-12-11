@@ -66,6 +66,14 @@ export const HistoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     refreshHistory();
   }, [refreshHistory]);
 
+  const stripDataUrlForStorage = (record: VerificationResult): VerificationResult => {
+    if (typeof record.imageUrl === 'string' && record.imageUrl.startsWith('data:')) {
+      const { imageUrl: _omit, ...rest } = record;
+      return { ...rest, imagePreviewUnavailable: true };
+    }
+    return record;
+  };
+
   const addScan = (record: VerificationResult) => {
     // Avoid duplicate additions
     setHistory(prev => {
@@ -73,8 +81,9 @@ export const HistoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       const updated = [record, ...prev];
       try {
         if (userEmail) {
-          // Cap stored items at 100 to guard against browser localStorage quota limits
-          localStorage.setItem(`verifyai_hist_${userEmail}`, JSON.stringify(updated.slice(0, 100)));
+          // Cap stored items at 100 and omit raw base64 dataUrl to protect browser storage quota
+          const safeForStorage = updated.slice(0, 100).map(stripDataUrlForStorage);
+          localStorage.setItem(`verifyai_hist_${userEmail}`, JSON.stringify(safeForStorage));
         }
       } catch {}
       return updated;
@@ -82,7 +91,7 @@ export const HistoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     const isReal = record.verdict === 'REAL' || record.verdict === 'TRUE';
     const isFake = record.verdict === 'FAKE' || record.verdict === 'FALSE';
-    const isUnverified = record.verdict === 'UNVERIFIED' || (record as any).verdictLabel === 'NOT ENOUGH EVIDENCE';
+    const isUnverified = record.verdict === 'UNVERIFIED' || record.verdict === 'PARTLY_TRUE' || record.verdict === 'MISLEADING' || (record as any).verdictLabel === 'NOT ENOUGH EVIDENCE';
 
     setStats(prev => {
       const newTotal = prev.totalScans + 1;
@@ -90,11 +99,11 @@ export const HistoryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       const newFake = prev.fakeCount + (isFake ? 1 : 0);
       const newUnverified = (prev.unverifiedCount || 0) + (isUnverified ? 1 : 0);
 
-      const recordConf = typeof record.confidence === 'number' && !isNaN(record.confidence)
-        ? record.confidence
-        : (isReal ? 95 : isFake ? 90 : 50);
-      const prevTotalConf = prev.totalScans > 0 ? prev.trustRating * prev.totalScans : 0;
-      const newTrust = Math.round((prevTotalConf + recordConf) / newTotal);
+      let newTrust = prev.trustRating;
+      if (typeof record.confidence === 'number' && !isNaN(record.confidence)) {
+        const prevTotalConf = prev.totalScans > 0 ? prev.trustRating * prev.totalScans : 0;
+        newTrust = Math.round((prevTotalConf + record.confidence) / newTotal);
+      }
 
       return {
         totalScans: newTotal,

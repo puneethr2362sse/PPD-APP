@@ -71,29 +71,21 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
       return { success: false, error: res.error || 'Login failed.' };
     } catch (err: any) {
-      if (cleanEmail === 'puneeth@example.com' && (password === 'puneeth123' || password === 'demo123')) {
-        const demoUser: User = {
-          id: 'usr_puneeth_demo',
-          name: 'Puneeth',
-          email: 'puneeth@example.com',
-          phone: '+1 (555) 019-2834',
-          createdAt: new Date().toISOString(),
-          lastLoginAt: new Date().toISOString(),
-        };
-        setCurrentUser(demoUser);
-        await AsyncStorage.setItem(STORAGE_SESSION_KEY, JSON.stringify(demoUser));
-        return { success: true, user: demoUser };
-      }
       return { success: false, error: err.message || 'Incorrect email or password.' };
     }
   };
 
   // Direct login with Google
   const loginWithGoogle = async (email?: string, name?: string) => {
+    const cleanEmail = email?.trim().toLowerCase();
+    if (!cleanEmail) {
+      return { success: false, error: 'Please enter your Google account email to sign in.' };
+    }
+
     try {
       const res = await api.post('/auth/google', {
-        email: email || 'puneeth.google@gmail.com',
-        name: name || 'Puneeth',
+        email: cleanEmail,
+        name: name?.trim() || cleanEmail.split('@')[0],
       });
       if (res.success && res.user) {
         setCurrentUser(res.user);
@@ -104,17 +96,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
       return { success: false, error: res.error || 'Google login failed.' };
     } catch (err: any) {
-      const demoUser: User = {
-        id: 'usr_g_puneeth',
-        name: name || 'Puneeth',
-        email: email || 'puneeth.google@gmail.com',
-        phone: '+1 (555) 019-2834',
-        createdAt: new Date().toISOString(),
-        lastLoginAt: new Date().toISOString(),
-      };
-      setCurrentUser(demoUser);
-      await AsyncStorage.setItem(STORAGE_SESSION_KEY, JSON.stringify(demoUser));
-      return { success: true, user: demoUser };
+      return { success: false, error: err.message || 'Google authentication failed.' };
     }
   };
 
@@ -136,9 +118,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return { success: false, error: 'Password must be at least 6 characters.' };
     }
 
+    const cleanUserId = cleanEmail.split('@')[0].replace(/[^a-zA-Z0-9_]/g, '') || ('user_' + Math.random().toString(36).substring(2, 6));
+
     try {
       const res = await api.post('/auth/register', {
         name: cleanName,
+        userId: cleanUserId,
         email: cleanEmail,
         password,
         phone: phone?.trim() || undefined,
@@ -151,18 +136,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
       return { success: false, error: res.error || 'Registration failed.' };
     } catch (err: any) {
-      const fallbackOtp: OTPState = {
-        email: cleanEmail,
-        code: Math.floor(1000 + Math.random() * 9000).toString(),
-        expiresAt: Date.now() + 10 * 60 * 1000,
-        purpose: 'register',
-        tempName: cleanName,
-        tempPassword: password,
-        tempPhone: phone?.trim(),
-      };
-      setPendingOTP(fallbackOtp);
-      await AsyncStorage.setItem(STORAGE_OTP_KEY, JSON.stringify(fallbackOtp));
-      return { success: true, otpState: fallbackOtp };
+      return { success: false, error: err.message || 'Registration failed. Please check connection.' };
     }
   };
 
@@ -186,22 +160,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
       return { success: false, error: res.error || 'Incorrect OTP entered.' };
     } catch (err: any) {
-      if (pendingOTP.code === code.trim()) {
-        const localUser: User = {
-          id: 'usr_' + Math.random().toString(36).substring(2, 9),
-          name: pendingOTP.tempName || 'Puneeth',
-          email: pendingOTP.email,
-          phone: pendingOTP.tempPhone,
-          createdAt: new Date().toISOString(),
-          lastLoginAt: new Date().toISOString(),
-        };
-        setCurrentUser(localUser);
-        setPendingOTP(null);
-        await AsyncStorage.setItem(STORAGE_SESSION_KEY, JSON.stringify(localUser));
-        await AsyncStorage.removeItem(STORAGE_OTP_KEY);
-        return { success: true, user: localUser };
-      }
-      return { success: false, error: 'Incorrect OTP entered.' };
+      return { success: false, error: err.message || 'Incorrect OTP entered.' };
     }
   };
 

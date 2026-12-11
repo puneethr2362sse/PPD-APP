@@ -4,7 +4,9 @@ import crypto from 'crypto';
 export type GeminiFailureReason =
   | 'QUOTA_EXHAUSTED'
   | 'RATE_LIMIT_TRANSIENT'
+  | 'TIMEOUT'
   | 'INVALID_API_KEY'
+  | 'INVALID_RESPONSE'
   | 'MODELS_UNAVAILABLE'
   | 'SERVER_ERROR'
   | 'NETWORK_ERROR'
@@ -16,6 +18,7 @@ export interface GeminiCallOptions {
   inlineData?: { mimeType: string; data: string };
   cacheKey?: string;
   isVision?: boolean;
+  timeoutMs?: number;
 }
 
 export interface GeminiCallResult<T = any> {
@@ -34,6 +37,7 @@ export interface GeminiApiResponse {
     content?: {
       parts?: Array<{
         text?: string;
+        thought?: boolean;
       }>;
     };
   }>;
@@ -52,16 +56,15 @@ export const GEMINI_TEXT_MODELS = [
   'gemini-3-flash-preview',
 ];
 
+// Prioritize active, fast multimodal Gemini Vision models first to avoid stalling on experimental IDs
 export const GEMINI_VISION_MODELS = [
-  'gemini-3.5-flash',
-  'gemini-3.5-flash-lite',
   'gemini-2.5-flash',
   'gemini-2.5-flash-lite',
   'gemini-flash-latest',
-  'gemini-3.1-flash-lite-preview',
-  'gemini-3.6-flash',
-  'gemini-3.7-flash',
   'gemini-3-flash-preview',
+  'gemini-3.1-flash-lite-preview',
+  'gemini-3.5-flash',
+  'gemini-3.5-flash-lite',
 ];
 
 // In-memory cache for recent responses (15-minute TTL)
@@ -114,6 +117,10 @@ function releaseSlot(): void {
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function sanitizeErrorMessage(msg: string): string {
+  return (msg || '').replace(/([?&]key=)[^&\s"']+/gi, '$1[REDACTED]');
 }
 
 function computeHash(str: string): string {
@@ -243,6 +250,8 @@ export const geminiClient = {
     let lastFailureReason: GeminiFailureReason = 'MODELS_UNAVAILABLE';
     let lastErrorMessage = 'All candidate Gemini models failed or are currently unavailable.';
     let maxRetryDelay = 0;
+    let networkOrTimeoutFailures = 0;
+    const maxNetworkOrTimeoutFallbacks = 3;
 
     for (const model of candidateModels) {
       const circuit = modelCircuitStates.get(model);
@@ -269,12 +278,17 @@ export const geminiClient = {
         maxRetryDelay = modelResult.retryDelaySeconds;
       }
 
-      // If invalid API key or network failure, do not waste calls trying other models
-      if (
-        modelResult.failureReason === 'INVALID_API_KEY' ||
-        modelResult.failureReason === 'NETWORK_ERROR'
-      ) {
+      // Invalid API key applies globally; do not waste calls trying other models
+      if (modelResult.failureReason === 'INVALID_API_KEY') {
         break;
+      }
+
+      // Allow bounded fallback across models on transient timeouts or network errors
+      if (modelResult.failureReason === 'NETWORK_ERROR' || modelResult.failureReason === 'TIMEOUT') {
+        networkOrTimeoutFailures++;
+        if (networkOrTimeoutFailures >= maxNetworkOrTimeoutFallbacks) {
+          break;
+        }
       }
     }
 
@@ -331,16 +345,28 @@ export const geminiClient = {
           bodyPayload.generationConfig.responseMimeType = options.responseMimeType;
         }
 
+        const isVision = Boolean(options.isVision || options.inlineData);
+        const timeoutMs =
+          typeof options.timeoutMs === 'number' && options.timeoutMs > 0
+            ? options.timeoutMs
+            : isVision
+              ? 25000
+              : 18000;
+        const timeoutSeconds = Math.max(1, Math.round(timeoutMs / 1000));
         const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), 12000);
+        const timeout = setTimeout(() => controller.abort(), timeoutMs);
 
-        const res = await fetch(url, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(bodyPayload),
-          signal: controller.signal,
-        });
-        clearTimeout(timeout);
+        let res: globalThis.Response;
+        try {
+          res = await fetch(url, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(bodyPayload),
+            signal: controller.signal,
+          });
+        } finally {
+          clearTimeout(timeout);
+        }
 
         // Safe diagnostic logging: model name and HTTP status only (no keys, payloads, or secrets)
         console.log(`[GeminiClient] Model: ${model} | HTTP Status: ${res.status} | OK: ${res.ok}`);
@@ -348,11 +374,17 @@ export const geminiClient = {
         // ─── HTTP 200 SUCCESS ──────────────────────────────────────────────
         if (res.ok) {
           const data = (await res.json()) as GeminiApiResponse;
-          const rawText = data.candidates?.[0]?.content?.parts?.[0]?.text;
+          const partsList = data.candidates?.[0]?.content?.parts || [];
+          const nonThoughtText = partsList
+            .filter((p) => !p.thought && typeof p.text === 'string')
+            .map((p) => p.text)
+            .join('\n')
+            .trim();
+          const rawText = nonThoughtText || partsList[0]?.text || '';
           if (!rawText) {
             return {
               success: false,
-              failureReason: 'SERVER_ERROR',
+              failureReason: 'INVALID_RESPONSE',
               errorMessage: `Model "${model}" returned an empty response.`,
             };
           }
@@ -370,6 +402,15 @@ export const geminiClient = {
                 parsed = undefined;
               }
             }
+          }
+
+          if (options.responseMimeType === 'application/json' && (parsed === undefined || parsed === null || typeof parsed !== 'object')) {
+            return {
+              success: false,
+              failureReason: 'INVALID_RESPONSE',
+              errorMessage: `Model "${model}" returned invalid JSON output.`,
+              rawText,
+            };
           }
 
           return {
@@ -409,16 +450,21 @@ export const geminiClient = {
           };
         }
 
-        // 2. HTTP 400 / 403 (Invalid API Key or Permission)
+        // 2. HTTP 400 / 403 (Invalid API Key or Permission vs model-specific argument issue)
         if (status === 400 || status === 403) {
           const errMsg = errorBody?.error?.message || rawErrorText;
-          if (/API_KEY_INVALID|INVALID_ARGUMENT|PERMISSION_DENIED|key/i.test(errMsg)) {
+          if (/API_KEY_INVALID|API key not valid|PERMISSION_DENIED|API_KEY_SERVICE_BLOCKED|unregistered callers/i.test(errMsg)) {
             return {
               success: false,
               failureReason: 'INVALID_API_KEY',
               errorMessage: 'Configured Gemini API key is invalid or lacks necessary permissions.',
             };
           }
+          return {
+            success: false,
+            failureReason: 'SERVER_ERROR',
+            errorMessage: sanitizeErrorMessage(`Gemini rejected request (${status}): ${errMsg.slice(0, 140)}`),
+          };
         }
 
         // 3. HTTP 429 (Rate Limit vs. Quota Exhaustion)
@@ -500,21 +546,29 @@ export const geminiClient = {
         return {
           success: false,
           failureReason: 'SERVER_ERROR',
-          errorMessage: `Gemini service returned HTTP ${status}: ${errorBody?.error?.message || rawErrorText.slice(0, 120)}`,
+          errorMessage: sanitizeErrorMessage(`Gemini service returned HTTP ${status}: ${errorBody?.error?.message || rawErrorText.slice(0, 120)}`),
         };
       } catch (err: any) {
+        const isVisionErr = Boolean(options.isVision || options.inlineData);
+        const effTimeoutMs =
+          typeof options.timeoutMs === 'number' && options.timeoutMs > 0
+            ? options.timeoutMs
+            : isVisionErr
+              ? 25000
+              : 18000;
+        const effTimeoutSec = Math.max(1, Math.round(effTimeoutMs / 1000));
         if (err.name === 'AbortError') {
           return {
             success: false,
-            failureReason: 'NETWORK_ERROR',
-            errorMessage: 'Gemini request timed out after 18 seconds.',
+            failureReason: 'TIMEOUT',
+            errorMessage: `Gemini request timed out after ${effTimeoutSec} seconds.`,
           };
         }
         if (attempt >= maxRetries) {
           return {
             success: false,
             failureReason: 'NETWORK_ERROR',
-            errorMessage: err.message || 'Network error connecting to Gemini API.',
+            errorMessage: sanitizeErrorMessage(err.message || 'Network error connecting to Gemini API.'),
           };
         }
         await sleep(150);

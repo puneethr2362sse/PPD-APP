@@ -62,8 +62,13 @@ export const AuthScreen: React.FC<{ navigation: any }> = ({ navigation }) => {
   // Sign in with Google
   const handleGoogleSignIn = async () => {
     setError('');
+    const targetEmail = (activeTab === 'login' ? loginEmail : registerEmail).trim();
+    if (!targetEmail) {
+      setError('Please enter your Google account email in the Email field above before signing in with Google.');
+      return;
+    }
     setGoogleLoading(true);
-    const res = await loginWithGoogle();
+    const res = await loginWithGoogle(targetEmail, name.trim() || undefined);
     setGoogleLoading(false);
 
     if (!res.success) {

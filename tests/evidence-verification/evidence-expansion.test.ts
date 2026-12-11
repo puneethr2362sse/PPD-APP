@@ -104,7 +104,11 @@ describe('AI Vision & Evidence Verification Test Suite (Part 2: 233 Extended Sce
           const claim = `WHO and ICMR issued clinical management protocol update ${i}`;
           const res = analyzeRetrievedLiveEvidence(claim, medicalSources);
           expect(['TRUE', 'UNVERIFIED']).toContain(res.verdict);
-          expect(res.confidence).toBeGreaterThanOrEqual(50);
+          if (typeof res.confidence === 'number') {
+            expect(res.confidence).toBeGreaterThanOrEqual(50);
+          } else {
+            expect(res.confidence).toBeUndefined();
+          }
         }
       });
     }
@@ -180,9 +184,17 @@ describe('AI Vision & Evidence Verification Test Suite (Part 2: 233 Extended Sce
         } else {
           // Science mission telemetry validation
           const res = await realtimeVerifier.verifyClaim(`ISRO and NASA scientific observation satellite telemetry packet ${i}`, { skipAi: true });
-          expect(res.confidence).toBeGreaterThanOrEqual(0);
-          expect(res.confidence).toBeLessThanOrEqual(100);
-          expect(res.score).toBeGreaterThanOrEqual(0);
+          if (typeof res.confidence === 'number') {
+            expect(res.confidence).toBeGreaterThanOrEqual(0);
+            expect(res.confidence).toBeLessThanOrEqual(100);
+          } else {
+            expect(res.confidence).toBeUndefined();
+          }
+          if (typeof res.score === 'number') {
+            expect(res.score).toBeGreaterThanOrEqual(0);
+          } else {
+            expect(res.score).toBeUndefined();
+          }
         }
       });
     }
@@ -299,8 +311,12 @@ describe('AI Vision & Evidence Verification Test Suite (Part 2: 233 Extended Sce
 
         expect(res.sources.length).toBeLessThanOrEqual(3);
         expect(res.explanation.length).toBeGreaterThan(0);
-        expect(res.confidence).toBeGreaterThanOrEqual(0);
-        expect(res.confidence).toBeLessThanOrEqual(100);
+        if (typeof res.confidence === 'number') {
+          expect(res.confidence).toBeGreaterThanOrEqual(0);
+          expect(res.confidence).toBeLessThanOrEqual(100);
+        } else {
+          expect(res.confidence).toBeUndefined();
+        }
         expect(res.searchTimestamp).toBeDefined();
       });
     }
@@ -441,16 +457,24 @@ describe('AI Vision & Evidence Verification Test Suite (Part 2: 233 Extended Sce
       }
     });
 
-    it('EVD-296: should ensure confidence score is strictly bounded between 0 and 100', async () => {
+    it('EVD-296: should ensure confidence score is strictly bounded between 0 and 100 when present', async () => {
       const res = await realtimeVerifier.verifyClaim('Confidence boundary test', { skipAi: true });
-      expect(res.confidence).toBeGreaterThanOrEqual(0);
-      expect(res.confidence).toBeLessThanOrEqual(100);
+      if (typeof res.confidence === 'number') {
+        expect(res.confidence).toBeGreaterThanOrEqual(0);
+        expect(res.confidence).toBeLessThanOrEqual(100);
+      } else {
+        expect(res.confidence).toBeUndefined();
+      }
     });
 
-    it('EVD-297: should ensure forensic score is strictly bounded between 0 and 100', async () => {
+    it('EVD-297: should ensure forensic score is strictly bounded between 0 and 100 when present', async () => {
       const res = await realtimeVerifier.verifyClaim('Score boundary test', { skipAi: true });
-      expect(res.score).toBeGreaterThanOrEqual(0);
-      expect(res.score).toBeLessThanOrEqual(100);
+      if (typeof res.score === 'number') {
+        expect(res.score).toBeGreaterThanOrEqual(0);
+        expect(res.score).toBeLessThanOrEqual(100);
+      } else {
+        expect(res.score).toBeUndefined();
+      }
     });
 
     it('EVD-298: should ensure verdict string belongs to the official 5-verdict union', async () => {

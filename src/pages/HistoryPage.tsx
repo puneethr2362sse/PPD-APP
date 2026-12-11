@@ -5,6 +5,7 @@ import { useToast } from '../context/ToastContext';
 import { VerificationResult } from '../types';
 import { ScoreBadge } from '../components/common/ScoreBadge';
 import { ForensicSignals } from '../components/verification/ForensicSignals';
+import { cacheResultForRefresh } from '../services/verificationService';
 import { Link, useNavigate } from 'react-router-dom';
 import { 
   History as HistoryIcon, 
@@ -36,8 +37,8 @@ export const HistoryPage: React.FC = () => {
     // Type/verdict filter
     if (filterType === 'TEXT' && item.type !== 'TEXT') return false;
     if (filterType === 'IMAGE' && item.type !== 'IMAGE') return false;
-    if (filterType === 'REAL' && item.verdict !== 'REAL') return false;
-    if (filterType === 'FAKE' && item.verdict !== 'FAKE') return false;
+    if (filterType === 'REAL' && item.verdict !== 'REAL' && item.verdict !== 'TRUE') return false;
+    if (filterType === 'FAKE' && item.verdict !== 'FAKE' && item.verdict !== 'FALSE') return false;
 
     // Search query
     if (searchQuery.trim()) {
@@ -171,7 +172,8 @@ export const HistoryPage: React.FC = () => {
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {filteredHistory.map((record) => {
             const isImage = record.type === 'IMAGE';
-            const isReal = record.score === 100 && record.verdict === 'REAL';
+            const isReal = record.verdict === 'REAL' || record.verdict === 'TRUE';
+            const isFalse = record.verdict === 'FALSE' || record.verdict === 'FAKE';
 
             return (
               <div
@@ -182,7 +184,7 @@ export const HistoryPage: React.FC = () => {
                 {/* Subtle left glow border indicator */}
                 <div
                   className={`absolute left-0 top-0 bottom-0 w-1 ${
-                    isReal ? 'bg-emerald-500' : 'bg-rose-500'
+                    isReal ? 'bg-emerald-500' : isFalse ? 'bg-rose-500' : 'bg-slate-600'
                   }`}
                 />
 
@@ -237,7 +239,11 @@ export const HistoryPage: React.FC = () => {
 
                 {/* Footer Action */}
                 <div className="pt-3 mt-3 border-t border-slate-800/80 flex items-center justify-between text-xs text-slate-500 font-mono">
-                  <span>Confidence: {record.confidence}%</span>
+                  <span>
+                    {typeof record.confidence === 'number'
+                      ? `Confidence: ${record.confidence}%`
+                      : record.verdictLabel || record.verdict}
+                  </span>
 
                   <div className="flex items-center gap-2">
                     <button
@@ -340,8 +346,9 @@ export const HistoryPage: React.FC = () => {
                 type="button"
                 onClick={() => {
                   const recordToOpen = selectedRecord;
+                  cacheResultForRefresh(recordToOpen);
                   setSelectedRecord(null);
-                  navigate('/result', { state: { result: recordToOpen } });
+                  navigate(`/result?id=${encodeURIComponent(recordToOpen.id)}`, { state: { result: recordToOpen } });
                 }}
                 className="px-5 py-2.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-xs font-bold flex items-center gap-1.5 shadow-sm"
               >

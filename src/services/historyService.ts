@@ -1,12 +1,13 @@
 import { VerificationResult } from '../types';
 import { apiClient } from './apiClient';
+import { getCachedResultForRefresh } from './verificationService';
 
 export const historyService = {
   // Get history for user from Firestore
   async getHistory(userEmail: string): Promise<VerificationResult[]> {
     if (!userEmail) return [];
     try {
-      const res = await apiClient.get('/history', { email: userEmail });
+      const res = await apiClient.get('/history');
       if (res.success && Array.isArray(res.history)) {
         if (res.history.length > 0) {
           try {
@@ -14,7 +15,6 @@ export const historyService = {
           } catch {}
           return res.history;
         }
-        // Fall back to local cache if serverless instance has cold memory
         const local = localStorage.getItem(`verifyai_hist_${userEmail}`);
         if (local) {
           try {
@@ -36,11 +36,40 @@ export const historyService = {
     }
   },
 
+  // Fetch single scan by ID (supports ResultPage browser refresh)
+  async getScanById(id: string, userEmail?: string): Promise<VerificationResult | null> {
+    if (!id) return null;
+    const sessionCached = getCachedResultForRefresh(id);
+    if (sessionCached) return sessionCached;
+
+    try {
+      const res = await apiClient.get(`/history/${encodeURIComponent(id)}`);
+      if (res.success && res.result) {
+        return res.result as VerificationResult;
+      }
+    } catch {
+      // Fallback to localStorage history cache
+    }
+
+    if (userEmail) {
+      try {
+        const local = localStorage.getItem(`verifyai_hist_${userEmail}`);
+        if (local) {
+          const parsed = JSON.parse(local) as VerificationResult[];
+          const found = parsed.find((item) => item.id === id);
+          if (found) return found;
+        }
+      } catch {}
+    }
+
+    return null;
+  },
+
   // Delete scan from Firestore
   async deleteRecord(userEmail: string, id: string): Promise<void> {
     if (!userEmail || !id) return;
     try {
-      await apiClient.delete(`/history/${id}`, { email: userEmail });
+      await apiClient.delete(`/history/${encodeURIComponent(id)}`);
     } catch (err) {
       console.warn('Failed to delete scan on server:', err);
     }
@@ -50,19 +79,25 @@ export const historyService = {
   async clearHistory(userEmail: string): Promise<void> {
     if (!userEmail) return;
     try {
-      await apiClient.delete('/history', { email: userEmail });
+      await apiClient.delete('/history');
     } catch (err) {
       console.warn('Failed to clear history on server:', err);
     }
   },
 
   // Get user stats
-  async getUserStats(userEmail: string): Promise<{ totalScans: number; realCount: number; fakeCount: number; unverifiedCount: number; trustRating: number }> {
+  async getUserStats(userEmail: string): Promise<{
+    totalScans: number;
+    realCount: number;
+    fakeCount: number;
+    unverifiedCount: number;
+    trustRating: number;
+  }> {
     if (!userEmail) {
       return { totalScans: 0, realCount: 0, fakeCount: 0, unverifiedCount: 0, trustRating: 0 };
     }
     try {
-      const res = await apiClient.get('/history/stats', { email: userEmail });
+      const res = await apiClient.get('/history/stats');
       if (res.success && res.stats) {
         return {
           totalScans: Number(res.stats.totalScans) || 0,
@@ -76,5 +111,5 @@ export const historyService = {
     } catch {
       return { totalScans: 0, realCount: 0, fakeCount: 0, unverifiedCount: 0, trustRating: 0 };
     }
-  }
+  },
 };

@@ -36,6 +36,7 @@ const SAMPLE_IMAGES = [
 export const ImageScanScreen: React.FC<{ navigation: any }> = ({ navigation }) => {
   const [selectedImage, setSelectedImage] = useState<{
     uri: string;
+    dataUrl?: string;
     name: string;
     isSampleFake?: boolean;
     isSampleReal?: boolean;
@@ -53,7 +54,7 @@ export const ImageScanScreen: React.FC<{ navigation: any }> = ({ navigation }) =
     }
 
     const result = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ImagePicker.MediaTypeOptions.Images,
+      mediaTypes: ['images'],
       allowsEditing: false,
       quality: 0.8,
       base64: true,
@@ -61,8 +62,11 @@ export const ImageScanScreen: React.FC<{ navigation: any }> = ({ navigation }) =
 
     if (!result.canceled && result.assets[0]) {
       const asset = result.assets[0];
+      const mime = asset.mimeType || 'image/jpeg';
+      const dataUrl = `data:${mime};base64,${asset.base64}`;
       setSelectedImage({
         uri: asset.uri,
+        dataUrl,
         name: asset.fileName || 'photo_upload.jpg',
       });
     }
@@ -83,8 +87,11 @@ export const ImageScanScreen: React.FC<{ navigation: any }> = ({ navigation }) =
 
     if (!result.canceled && result.assets[0]) {
       const asset = result.assets[0];
+      const mime = asset.mimeType || 'image/jpeg';
+      const dataUrl = `data:${mime};base64,${asset.base64}`;
       setSelectedImage({
         uri: asset.uri,
+        dataUrl,
         name: 'camera_capture.jpg',
       });
     }
@@ -108,9 +115,28 @@ export const ImageScanScreen: React.FC<{ navigation: any }> = ({ navigation }) =
     setScanning(true);
 
     try {
+      let finalDataUrl = selectedImage.dataUrl;
+      if (!finalDataUrl) {
+        // Fetch sample image and convert to data URL
+        const resp = await fetch(selectedImage.uri);
+        const blob = await resp.blob();
+        finalDataUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onloadend = () => {
+            if (typeof reader.result === 'string') {
+              resolve(reader.result);
+            } else {
+              reject(new Error('Failed to convert sample image to data URL'));
+            }
+          };
+          reader.onerror = reject;
+          reader.readAsDataURL(blob);
+        });
+      }
+
       const res = await api.post('/verify/image', {
         name: selectedImage.name,
-        dataUrl: selectedImage.uri,
+        dataUrl: finalDataUrl,
         isSampleFake: selectedImage.isSampleFake,
         isSampleReal: selectedImage.isSampleReal,
         email: currentUser?.email || 'demo@example.com',
@@ -126,7 +152,7 @@ export const ImageScanScreen: React.FC<{ navigation: any }> = ({ navigation }) =
       }
     } catch (err: any) {
       setScanning(false);
-      Alert.alert('Error', 'Could not reach image verification server.');
+      Alert.alert('Error', err.message || 'Could not reach image verification server.');
     }
   };
 

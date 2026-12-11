@@ -44,6 +44,7 @@ const AppContent: React.FC = () => {
         <Route path="/scan/text" element={<TextScanPage />} />
         <Route path="/scan/image" element={<ImageScanPage />} />
         <Route path="/result" element={<ResultPage />} />
+        <Route path="/result/:id" element={<ResultPage />} />
         <Route path="/history" element={<HistoryPage />} />
         <Route path="/profile" element={<ProfilePage />} />
       </Route>

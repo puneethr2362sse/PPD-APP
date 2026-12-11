@@ -184,6 +184,18 @@ class FirestoreDatabase {
 
   private isDirty = false;
   private persistTimer: NodeJS.Timeout | null = null;
+  private persistQueue: Promise<void> = Promise.resolve();
+
+  private sanitizeScanForPersistence(scanDoc: any): any {
+    if (!scanDoc || typeof scanDoc !== 'object') return scanDoc;
+    const copy = { ...scanDoc };
+    // Avoid storing raw Base64 image data URIs in Firestore / JSON store
+    if (typeof copy.imageUrl === 'string' && copy.imageUrl.startsWith('data:')) {
+      delete copy.imageUrl;
+      copy.imagePreviewUnavailable = true;
+    }
+    return copy;
+  }
 
   public flush() {
     if (this.persistTimer) {
@@ -193,6 +205,15 @@ class FirestoreDatabase {
     if (this.isDirty) {
       this.saveToDisk();
     }
+  }
+
+  public async flushAsync(): Promise<void> {
+    if (this.persistTimer) {
+      clearTimeout(this.persistTimer);
+      this.persistTimer = null;
+    }
+    this.persistQueue = this.persistQueue.then(() => this.saveToDiskAsync(this.data));
+    await this.persistQueue;
   }
 
   private persist(dataToPersist?: FirestoreCollections) {
@@ -215,17 +236,39 @@ class FirestoreDatabase {
 
   private saveToDisk(dataToPersist: FirestoreCollections = this.data) {
     this.isDirty = false;
+    const tempPath = `${FIRESTORE_STORE_PATH}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`;
     try {
       const jsonStr = JSON.stringify(dataToPersist, null, 2);
-      const tempPath = `${FIRESTORE_STORE_PATH}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`;
       fs.writeFileSync(tempPath, jsonStr, 'utf-8');
       fs.renameSync(tempPath, FIRESTORE_STORE_PATH);
     } catch (_err) {
+      try {
+        if (fs.existsSync(tempPath)) fs.unlinkSync(tempPath);
+      } catch {
+        // ignore cleanup error
+      }
       try {
         fs.writeFileSync(FIRESTORE_STORE_PATH, JSON.stringify(dataToPersist, null, 2), 'utf-8');
       } catch (_e) {
         // In-memory data store remains fully operational if filesystem is read-only
       }
+    }
+  }
+
+  private async saveToDiskAsync(dataToPersist: FirestoreCollections = this.data): Promise<void> {
+    this.isDirty = false;
+    const tempPath = `${FIRESTORE_STORE_PATH}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`;
+    try {
+      const jsonStr = JSON.stringify(dataToPersist, null, 2);
+      await fs.promises.writeFile(tempPath, jsonStr, 'utf-8');
+      await fs.promises.rename(tempPath, FIRESTORE_STORE_PATH);
+    } catch (_err) {
+      try {
+        if (fs.existsSync(tempPath)) await fs.promises.unlink(tempPath);
+      } catch {
+        // ignore cleanup error
+      }
+      await fs.promises.writeFile(FIRESTORE_STORE_PATH, JSON.stringify(dataToPersist, null, 2), 'utf-8');
     }
   }
 
@@ -307,11 +350,30 @@ class FirestoreDatabase {
     return this.data.scans[id];
   }
 
+  getScanByIdForUser(id: string, email: string): any | undefined {
+    const clean = email.trim().toLowerCase();
+    const scan = this.data.scans[id];
+    if (!scan || scan.userEmail?.toLowerCase() !== clean) return undefined;
+    return scan;
+  }
+
   addScan(scanDoc: any) {
     const id = scanDoc.id || 'scan_' + Date.now().toString(36) + Math.random().toString(36).substring(2, 6);
-    this.data.scans[id] = { ...scanDoc, id };
+    const sanitized = this.sanitizeScanForPersistence({ ...scanDoc, id });
+    this.data.scans[id] = sanitized;
     this.persist();
     return this.data.scans[id];
+  }
+
+  async addScanAsync(scanDoc: any): Promise<any> {
+    const saved = this.addScan(scanDoc);
+    try {
+      await this.flushAsync();
+    } catch (err) {
+      // Surface persistence errors cleanly in logs without breaking in-memory availability on read-only FS
+      console.error('[FirestoreDB] Failed to persist scan to disk:', (err as any)?.message || err);
+    }
+    return saved;
   }
 
   deleteScan(id: string, email: string) {

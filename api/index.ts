@@ -8,10 +8,29 @@ import { newsRouter } from '../server/routes/news.js';
 
 const app = express();
 
+const ALLOWED_ORIGINS = new Set<string>([
+  'http://localhost:5173',
+  'http://localhost:4173',
+  'http://127.0.0.1:5173',
+  'https://app-eight-woad-32.vercel.app',
+  ...(process.env.ALLOWED_ORIGINS ? process.env.ALLOWED_ORIGINS.split(',').map(o => o.trim()).filter(Boolean) : []),
+]);
+
 // Middlewares
-app.use(cors({ origin: '*' }));
-app.use(express.json({ limit: '50mb' }));
-app.use(express.urlencoded({ extended: true, limit: '50mb' }));
+app.use(
+  cors({
+    origin: (origin, callback) => {
+      if (!origin) return callback(null, true);
+      if (ALLOWED_ORIGINS.has(origin) || /^https:\/\/[a-z0-9-]+--?puneeth[a-z0-9-]*\.vercel\.app$/i.test(origin) || /^https:\/\/app-[a-z0-9-]+\.vercel\.app$/i.test(origin)) {
+        return callback(null, true);
+      }
+      return callback(new Error('Origin not allowed by CORS policy'));
+    },
+    credentials: true,
+  })
+);
+app.use(express.json({ limit: '16mb' }));
+app.use(express.urlencoded({ extended: true, limit: '16mb' }));
 
 // Safe request logger & path normalizer for Vercel Serverless
 app.use((req, _res, next) => {
@@ -41,6 +60,23 @@ app.get(['/api/health', '/health'], (_req, res) => {
     database: 'Firebase / Firestore',
     timestamp: new Date().toISOString()
   });
+});
+
+// Safe error handler (prevents leaking stack traces or internal secrets)
+app.use((err: any, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+  if (err?.type === 'entity.too.large' || err?.status === 413) {
+    res.status(413).json({ success: false, error: 'Request payload is too large. Maximum supported image size is 10MB.' });
+    return;
+  }
+  if (err instanceof SyntaxError && 'body' in err) {
+    res.status(400).json({ success: false, error: 'Malformed JSON request body.' });
+    return;
+  }
+  if (err?.message?.includes('CORS')) {
+    res.status(403).json({ success: false, error: 'Cross-origin request denied.' });
+    return;
+  }
+  res.status(500).json({ success: false, error: 'Internal server error.' });
 });
 
 export default app;

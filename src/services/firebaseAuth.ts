@@ -109,12 +109,14 @@ export async function signInWithFirebaseEmail(email: string, password: string): 
   try {
     const userCredential = await signInWithEmailAndPassword(auth, email.trim().toLowerCase(), password);
     const fbUser = userCredential.user;
+    const idToken = await fbUser.getIdToken().catch(() => undefined);
     return {
       success: true,
       user: {
         id: fbUser.uid,
         name: fbUser.displayName || 'User',
         email: fbUser.email?.toLowerCase() || email.toLowerCase(),
+        idToken,
         createdAt: fbUser.metadata.creationTime || new Date().toISOString(),
         lastLoginAt: new Date().toISOString(),
       }
@@ -142,6 +144,7 @@ export async function registerWithFirebaseEmail(name: string, email: string, pas
 
     // Update display name
     await updateProfile(fbUser, { displayName: cleanName });
+    const idToken = await fbUser.getIdToken().catch(() => undefined);
 
     return {
       success: true,
@@ -151,6 +154,7 @@ export async function registerWithFirebaseEmail(name: string, email: string, pas
         name: cleanName,
         email: cleanEmail,
         phone: phone?.trim(),
+        idToken,
         createdAt: new Date().toISOString(),
         lastLoginAt: new Date().toISOString(),
       }
