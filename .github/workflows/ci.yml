@@ -42,6 +42,7 @@ jobs:
         run: npx tsx scripts/generateBuildReport.ts
 
       - name: Upload Web Build Artifact
+        if: always()
         uses: actions/upload-artifact@v7
         with:
           name: web-build
@@ -69,9 +70,51 @@ jobs:
         run: npm run build
 
       - name: Run All 5 Test Categories (1,500 Tests) & Generate Excel + PDF Reports
+        id: generate_reports
         env:
           NODE_ENV: test
         run: npx tsx scripts/generateReport.ts --no-fail-exit
+
+      - name: Diagnostic - Inspect reports/ Directory & Verify All Generated Files
+        if: always()
+        id: verify_reports_dir
+        run: |
+          echo "=== Contents of reports/ ==="
+          ls -lah reports/ || true
+          echo "=== Verifying required Excel, PDF & suite report files ==="
+          node -e '
+            const fs = require("fs");
+            const required = [
+              { file: "reports/VerifyAI_Test_Cases.xlsx", step: "scripts/generateReport.ts (Excel Cases)" },
+              { file: "reports/VerifyAI_Test_Report.xlsx", step: "scripts/generateReport.ts (Excel Report)" },
+              { file: "reports/VerifyAI_Test_Cases.pdf", step: "scripts/pdfWriter.ts via generateReport.ts (PDF Cases)" },
+              { file: "reports/VerifyAI_Test_Report.pdf", step: "scripts/pdfWriter.ts via generateReport.ts (PDF Report)" },
+              { file: "reports/test-summary.json", step: "scripts/generateReport.ts (Summary JSON)" },
+              { file: "reports/selenium-report.xlsx", step: "scripts/generateReport.ts (Selenium Suite Workbook)" },
+              { file: "reports/appium-report.xlsx", step: "scripts/generateReport.ts (Appium Suite Workbook)" },
+              { file: "reports/load-report.xlsx", step: "scripts/generateReport.ts (Load Suite Workbook)" },
+              { file: "reports/security-report.xlsx", step: "scripts/generateReport.ts (Security Suite Workbook)" },
+              { file: "reports/web-build-report.xlsx", step: "scripts/generateReport.ts (Build Suite Workbook)" }
+            ];
+            let missing = false;
+            for (const item of required) {
+              if (!fs.existsSync(item.file)) {
+                console.error(`MISSING: ${item.file} -> Failed generation step: ${item.step}`);
+                missing = true;
+              } else {
+                const sz = fs.statSync(item.file).size;
+                if (sz === 0) {
+                  console.error(`EMPTY (0 bytes): ${item.file} -> Failed generation step: ${item.step}`);
+                  missing = true;
+                } else {
+                  console.log(`OK: ${item.file} (${sz} bytes)`);
+                }
+              }
+            }
+            if (missing) {
+              process.exit(1);
+            }
+          '
 
       - name: Validate Generated Excel & PDF Reports (5 Categories x 300 = 1,500)
         if: always()
@@ -82,6 +125,7 @@ jobs:
         run: node scripts/generate-artifacts.js
 
       - name: Upload VerifyAI_Test_Cases.xlsx
+        id: upload_cases_xlsx
         if: always()
         uses: actions/upload-artifact@v7
         with:
@@ -91,6 +135,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload VerifyAI_Test_Report.xlsx
+        id: upload_report_xlsx
         if: always()
         uses: actions/upload-artifact@v7
         with:
@@ -100,6 +145,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload VerifyAI_Test_Cases.pdf
+        id: upload_cases_pdf
         if: always()
         uses: actions/upload-artifact@v7
         with:
@@ -109,6 +155,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload VerifyAI_Test_Report.pdf
+        id: upload_report_pdf
         if: always()
         uses: actions/upload-artifact@v7
         with:
@@ -118,6 +165,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload Combined QA Reports & Summary Bundle
+        id: upload_all_bundle
         if: always()
         uses: actions/upload-artifact@v7
         with:
@@ -214,17 +262,28 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Download Uploaded QA Reports Bundle
+        id: download_reports
+        if: always()
+        continue-on-error: true
         uses: actions/download-artifact@v8
         with:
           name: VerifyAI-QA-Reports-All
           path: downloaded-reports
 
       - name: Verify All 4 Reports & Publish Actual Summary
+        if: always()
+        env:
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          DOWNLOAD_OUTCOME: ${{ steps.download_reports.outcome }}
+          BUILD_RESULT: ${{ needs.validate-and-build.result }}
+          MATRIX_RESULT: ${{ needs.automated-test-matrix.result }}
+          E2E_RESULT: ${{ needs.api-verification-e2e.result }}
         run: |
           node -e '
             const fs = require("fs");
             const path = require("path");
             const dir = "downloaded-reports";
+            const runUrl = process.env.RUN_URL;
             const expectedFiles = [
               { file: "VerifyAI_Test_Cases.xlsx", artifact: "VerifyAI_Test_Cases_Excel" },
               { file: "VerifyAI_Test_Report.xlsx", artifact: "VerifyAI_Test_Report_Excel" },
@@ -234,6 +293,8 @@ jobs:
 
             let allPresent = true;
             let md = "## VerifyAI Automated QA Summary & Downloadable Artifacts\n\n";
+            md += `- **Workflow Run & Artifacts:** [Open Run #${process.env.GITHUB_RUN_NUMBER || ""} Artifacts](${runUrl}#artifacts)\n`;
+            md += `- **Upstream Job Results:** Build=\`${process.env.BUILD_RESULT}\`, Test Matrix=\`${process.env.MATRIX_RESULT}\`, API E2E=\`${process.env.E2E_RESULT}\`, Artifact Download=\`${process.env.DOWNLOAD_OUTCOME}\`\n\n`;
 
             const summaryPath = path.join(dir, "test-summary.json");
             const summary = fs.existsSync(summaryPath) ? JSON.parse(fs.readFileSync(summaryPath, "utf8")) : null;
@@ -248,20 +309,21 @@ jobs:
               md += `| **TOTAL** | **${summary.total}** | **${summary.passed}** | **${summary.failed}** | **${summary.skipped}** | **${summary.notRun}** | **${summary.passRate}** |\n\n`;
             } else {
               allPresent = false;
-              md += "Warning: `test-summary.json` was not found in downloaded artifacts.\n\n";
+              md += "Warning: `test-summary.json` was not found in downloaded artifacts (`scripts/generateReport.ts` or artifact upload failed).\n\n";
             }
 
-            md += "### Downloadable Report Artifacts (Actions Run -> Artifacts)\n";
-            md += "| File | Artifact Name | Status | Size |\n";
-            md += "|---|---|---|---:|\n";
+            md += "### Downloadable Report Artifacts\n";
+            md += "| File | Artifact Name | Upload Status | Size | Download Link |\n";
+            md += "|---|---|---|---:|---|\n";
             for (const item of expectedFiles) {
               const p = path.join(dir, item.file);
               const exists = fs.existsSync(p);
               const size = exists ? fs.statSync(p).size : 0;
               if (!exists || size === 0) allPresent = false;
-              md += `| \`${item.file}\` | \`${item.artifact}\` | ${exists && size > 0 ? "Available" : "Missing"} | ${size} bytes |\n`;
+              const status = exists && size > 0 ? "Uploaded & Verified" : "Missing";
+              md += `| \`${item.file}\` | \`${item.artifact}\` | ${status} | ${size} bytes | [Artifacts Tab](${runUrl}#artifacts) |\n`;
             }
-            md += "\nAlso available as a single bundle under artifact **`VerifyAI-QA-Reports-All`**.\n";
+            md += `\nCombined bundle artifact: \`VerifyAI-QA-Reports-All\` ([Open Artifacts Tab](${runUrl}#artifacts)).\n`;
 
             fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, md);
             if (!allPresent) {
