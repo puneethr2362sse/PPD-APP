@@ -26,7 +26,8 @@
       "package": "com.verifyai.app",
       "permissions": [
         "android.permission.CAMERA",
-        "android.permission.READ_MEDIA_IMAGES"
+        "android.permission.READ_MEDIA_IMAGES",
+        "android.permission.RECORD_AUDIO"
       ]
     },
     "plugins": [
@@ -37,19 +38,25 @@
         }
       ],
       "expo-font",
-      "@react-native-google-signin/google-signin"
+      "@react-native-google-signin/google-signin",
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/splash.png",
+          "imageWidth": 200,
+          "resizeMode": "contain",
+          "backgroundColor": "#090D16"
+        }
+      ]
     ],
-    "extra": {
-      "eas": {
-        "projectId": "f6a58a5e-368d-4c7f-9498-60e2a5690a4d"
-      }
-    },
-    "owner": "krishna8979",
+    "owner": "puneeth2005",
     "runtimeVersion": {
       "policy": "appVersion"
     },
-    "updates": {
-      "url": "https://u.expo.dev/f6a58a5e-368d-4c7f-9498-60e2a5690a4d"
+    "extra": {
+      "eas": {
+        "projectId": "46a66579-902c-4fea-9bc4-ff1e88cf5bb4"
+      }
     }
   }
 }

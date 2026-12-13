@@ -20,6 +20,7 @@
     "expo-image-manipulator": "~57.0.23",
     "expo-image-picker": "~57.0.20",
     "expo-linear-gradient": "~57.0.2",
+    "expo-splash-screen": "~57.0.12",
     "expo-status-bar": "~57.0.1",
     "expo-updates": "~57.0.18",
     "firebase": "^13.5.0",

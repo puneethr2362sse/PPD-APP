@@ -7,6 +7,9 @@ import {
   ScrollView,
   ActivityIndicator,
   RefreshControl,
+  Image,
+  Linking,
+  Alert,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
@@ -15,6 +18,11 @@ import { useHistory } from '../context/HistoryContext';
 import { ScoreBadge } from '../components/ScoreBadge';
 import { api } from '../services/api';
 import { NewsItem } from '../types';
+import {
+  cleanNewsText,
+  sanitizeNewsImageUrl,
+  sanitizeNewsLink,
+} from '../utils/newsSanitizer';
 
 export const HomeScreen: React.FC<{ navigation: any }> = ({ navigation }) => {
   const { currentUser } = useAuth();
@@ -22,6 +30,7 @@ export const HomeScreen: React.FC<{ navigation: any }> = ({ navigation }) => {
   const [trendingNews, setTrendingNews] = useState<NewsItem[]>([]);
   const [newsLoading, setNewsLoading] = useState(true);
   const [newsError, setNewsError] = useState('');
+  const [brokenImageIds, setBrokenImageIds] = useState<Record<string, boolean>>({});
 
   const loadNews = useCallback(async () => {
     setNewsLoading(true);
@@ -193,38 +202,100 @@ export const HomeScreen: React.FC<{ navigation: any }> = ({ navigation }) => {
           </View>
         ) : (
           <View style={styles.newsList}>
-            {trendingNews.map((news) => (
-              <View key={news.id} style={styles.newsCard}>
-                <View style={styles.newsHeader}>
-                  <Text style={styles.newsCategory}>{news.category.toUpperCase()}</Text>
-                  {news.verifiedVerdict ? (
-                    <ScoreBadge score={news.score} verdict={news.verifiedVerdict} size="sm" />
-                  ) : (
-                    <View style={styles.rssPill}>
-                      <Text style={styles.rssPillText}>LIVE RSS</Text>
+            {trendingNews.map((news) => {
+              const cleanTitle = cleanNewsText(news.title);
+              const cleanSummary = cleanNewsText(news.summary);
+              const cleanSource = cleanNewsText(news.source) || 'News Wire';
+              const cleanCategory = cleanNewsText(news.category || 'News').toUpperCase();
+              const validImageUrl = !brokenImageIds[news.id]
+                ? sanitizeNewsImageUrl(news.imageUrl)
+                : undefined;
+              const articleLink = sanitizeNewsLink(news.link);
+
+              const handleOpenArticle = async () => {
+                if (!articleLink) return;
+                try {
+                  const supported = await Linking.canOpenURL(articleLink);
+                  if (supported) {
+                    await Linking.openURL(articleLink);
+                  } else {
+                    Alert.alert('Unavailable', 'Cannot open article link on this device.');
+                  }
+                } catch {
+                  Alert.alert('Unavailable', 'Failed to open article link.');
+                }
+              };
+
+              return (
+                <View key={news.id} style={styles.newsCard}>
+                  <View style={styles.newsHeader}>
+                    <Text style={styles.newsCategory}>{cleanCategory}</Text>
+                    {news.verifiedVerdict ? (
+                      <ScoreBadge score={news.score} verdict={news.verifiedVerdict} size="sm" />
+                    ) : (
+                      <View style={styles.rssPill}>
+                        <Text style={styles.rssPillText}>LIVE RSS</Text>
+                      </View>
+                    )}
+                  </View>
+
+                  <View style={styles.newsBodyRow}>
+                    {validImageUrl ? (
+                      <Image
+                        source={{ uri: validImageUrl }}
+                        style={styles.newsThumb}
+                        resizeMode="cover"
+                        onError={() =>
+                          setBrokenImageIds((prev) => ({ ...prev, [news.id]: true }))
+                        }
+                      />
+                    ) : (
+                      <View style={styles.newsThumbPlaceholder}>
+                        <Ionicons name="newspaper-outline" size={22} color="#64748b" />
+                      </View>
+                    )}
+
+                    <View style={styles.newsTextCol}>
+                      <Text style={styles.newsTitle}>{cleanTitle}</Text>
+                      {!!cleanSummary && cleanSummary !== cleanTitle && (
+                        <Text style={styles.newsSummary} numberOfLines={3}>
+                          {cleanSummary}
+                        </Text>
+                      )}
                     </View>
-                  )}
-                </View>
+                  </View>
 
-                <Text style={styles.newsTitle}>{news.title}</Text>
-                <Text style={styles.newsSummary}>{news.summary}</Text>
+                  <View style={styles.newsFooter}>
+                    <Text style={styles.newsSource} numberOfLines={1}>
+                      {cleanSource} • {news.timeAgo}
+                    </Text>
 
-                <View style={styles.newsFooter}>
-                  <Text style={styles.newsSource}>
-                    {news.source} • {news.timeAgo}
-                  </Text>
-                  <TouchableOpacity
-                    style={styles.verifyClaimBtn}
-                    onPress={() =>
-                      navigation.navigate('TextScan', { prefilledText: news.claimText || news.title })
-                    }
-                  >
-                    <Text style={styles.verifyClaimText}>Verify Claim</Text>
-                    <Ionicons name="arrow-forward" size={12} color="#06b6d4" />
-                  </TouchableOpacity>
+                    <View style={styles.newsActions}>
+                      {!!articleLink && (
+                        <TouchableOpacity
+                          style={styles.readArticleBtn}
+                          onPress={() => void handleOpenArticle()}
+                        >
+                          <Text style={styles.readArticleText}>Read</Text>
+                          <Ionicons name="open-outline" size={11} color="#94a3b8" />
+                        </TouchableOpacity>
+                      )}
+                      <TouchableOpacity
+                        style={styles.verifyClaimBtn}
+                        onPress={() =>
+                          navigation.navigate('TextScan', {
+                            prefilledText: cleanNewsText(news.claimText) || cleanTitle,
+                          })
+                        }
+                      >
+                        <Text style={styles.verifyClaimText}>Verify Claim</Text>
+                        <Ionicons name="arrow-forward" size={12} color="#06b6d4" />
+                      </TouchableOpacity>
+                    </View>
+                  </View>
                 </View>
-              </View>
-            ))}
+              );
+            })}
           </View>
         )}
       </ScrollView>
@@ -440,18 +511,41 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     color: '#38bdf8',
   },
+  newsBodyRow: {
+    flexDirection: 'row',
+    gap: 12,
+    marginBottom: 12,
+  },
+  newsThumb: {
+    width: 72,
+    height: 72,
+    borderRadius: 12,
+    backgroundColor: '#090D16',
+  },
+  newsThumbPlaceholder: {
+    width: 72,
+    height: 72,
+    borderRadius: 12,
+    backgroundColor: '#090D16',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.08)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  newsTextCol: {
+    flex: 1,
+  },
   newsTitle: {
     fontSize: 14,
     fontWeight: '800',
     color: '#FFFFFF',
     lineHeight: 20,
-    marginBottom: 6,
+    marginBottom: 4,
   },
   newsSummary: {
     fontSize: 11,
     color: '#94a3b8',
     lineHeight: 16,
-    marginBottom: 12,
   },
   newsFooter: {
     flexDirection: 'row',
@@ -467,6 +561,21 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     flex: 1,
     marginRight: 8,
+  },
+  newsActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  readArticleBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+  },
+  readArticleText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#94a3b8',
   },
   verifyClaimBtn: {
     flexDirection: 'row',
