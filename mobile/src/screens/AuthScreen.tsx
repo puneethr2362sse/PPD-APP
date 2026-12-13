@@ -1,15 +1,14 @@
 import React, { useState } from 'react';
-import { 
-  View, 
-  Text, 
-  TextInput, 
-  TouchableOpacity, 
-  StyleSheet, 
-  ScrollView, 
-  KeyboardAvoidingView, 
-  Platform, 
+import {
+  View,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  StyleSheet,
+  ScrollView,
+  KeyboardAvoidingView,
+  Platform,
   ActivityIndicator,
-  Alert 
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
@@ -18,9 +17,10 @@ import { useAuth } from '../context/AuthContext';
 
 export const AuthScreen: React.FC<{ navigation: any }> = ({ navigation }) => {
   const [activeTab, setActiveTab] = useState<'login' | 'register'>('login');
-  
+
   // Registration fields
   const [name, setName] = useState('');
+  const [userId, setUserId] = useState('');
   const [registerEmail, setRegisterEmail] = useState('');
   const [registerPassword, setRegisterPassword] = useState('');
   const [phone, setPhone] = useState('');
@@ -32,10 +32,11 @@ export const AuthScreen: React.FC<{ navigation: any }> = ({ navigation }) => {
   const [showLoginPassword, setShowLoginPassword] = useState(false);
 
   const [loading, setLoading] = useState(false);
+  const [otpLoading, setOtpLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
   const [error, setError] = useState('');
 
-  const { loginWithPassword, loginWithGoogle, startRegister } = useAuth();
+  const { loginWithPassword, loginWithGoogle, loginWithOtp, startRegister } = useAuth();
 
   // Direct login with password
   const handleLogin = async () => {
@@ -59,32 +60,61 @@ export const AuthScreen: React.FC<{ navigation: any }> = ({ navigation }) => {
     }
   };
 
-  // Sign in with Google
-  const handleGoogleSignIn = async () => {
+  // Passwordless OTP fallback login
+  const handleOtpLogin = async () => {
     setError('');
-    const targetEmail = (activeTab === 'login' ? loginEmail : registerEmail).trim();
-    if (!targetEmail) {
-      setError('Please enter your Google account email in the Email field above before signing in with Google.');
+    if (!loginEmail.trim()) {
+      setError('Enter your registered email address above to receive an OTP.');
       return;
     }
+
+    setOtpLoading(true);
+    const res = await loginWithOtp(loginEmail);
+    setOtpLoading(false);
+
+    if (!res.success) {
+      setError(res.error || 'Unable to send OTP.');
+      return;
+    }
+
+    navigation.navigate('OtpScreen', {
+      email: loginEmail.trim().toLowerCase(),
+      purpose: 'login',
+    });
+  };
+
+  // Native Google Sign-In -> Firebase Auth ID Token -> /api/auth/google
+  const handleGoogleSignIn = async () => {
+    setError('');
     setGoogleLoading(true);
-    const res = await loginWithGoogle(targetEmail, name.trim() || undefined);
+    const res = await loginWithGoogle();
     setGoogleLoading(false);
+
+    if (res.cancelled) {
+      return;
+    }
 
     if (!res.success) {
       setError(res.error || 'Google sign-in failed.');
-      return;
     }
   };
 
   // Initial registration with OTP confirmation
   const handleRegister = async () => {
     setError('');
-    if (!name.trim()) {
+    const cleanName = name.trim();
+    const cleanHandle = userId.trim();
+    const cleanEmail = registerEmail.trim().toLowerCase();
+
+    if (!cleanName) {
       setError('Please enter your full name.');
       return;
     }
-    if (!registerEmail.trim()) {
+    if (!cleanHandle || !/^[a-zA-Z0-9_-]{3,30}$/.test(cleanHandle)) {
+      setError('User ID must be 3-30 characters (letters, numbers, underscores, or hyphens).');
+      return;
+    }
+    if (!cleanEmail) {
       setError('Please enter a valid email address.');
       return;
     }
@@ -94,7 +124,7 @@ export const AuthScreen: React.FC<{ navigation: any }> = ({ navigation }) => {
     }
 
     setLoading(true);
-    const res = await startRegister(name, registerEmail, registerPassword, phone);
+    const res = await startRegister(cleanName, cleanHandle, cleanEmail, registerPassword, phone);
     setLoading(false);
 
     if (!res.success) {
@@ -102,13 +132,15 @@ export const AuthScreen: React.FC<{ navigation: any }> = ({ navigation }) => {
       return;
     }
 
-    navigation.navigate('OtpScreen', { email: registerEmail.trim().toLowerCase(), purpose: 'register' });
+    navigation.navigate('OtpScreen', { email: cleanEmail, purpose: 'register' });
   };
+
+  const anyBusy = loading || otpLoading || googleLoading;
 
   return (
     <SafeAreaView style={styles.safeArea}>
-      <KeyboardAvoidingView 
-        style={styles.container} 
+      <KeyboardAvoidingView
+        style={styles.container}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       >
         <ScrollView contentContainerStyle={styles.scrollContent} keyboardShouldPersistTaps="handled">
@@ -160,9 +192,9 @@ export const AuthScreen: React.FC<{ navigation: any }> = ({ navigation }) => {
 
             {/* GOOGLE SIGN IN BUTTON */}
             <TouchableOpacity
-              style={styles.googleButton}
+              style={[styles.googleButton, anyBusy && styles.buttonDisabled]}
               onPress={handleGoogleSignIn}
-              disabled={googleLoading || loading}
+              disabled={anyBusy}
             >
               {googleLoading ? (
                 <ActivityIndicator size="small" color="#090D16" />
@@ -183,7 +215,7 @@ export const AuthScreen: React.FC<{ navigation: any }> = ({ navigation }) => {
               <View style={styles.dividerLine} />
             </View>
 
-            {/* 1. LOGIN FORM (Email + Password) */}
+            {/* 1. LOGIN FORM */}
             {activeTab === 'login' && (
               <View style={styles.form}>
                 <View style={styles.inputGroup}>
@@ -192,7 +224,7 @@ export const AuthScreen: React.FC<{ navigation: any }> = ({ navigation }) => {
                     <Ionicons name="mail-outline" size={18} color="#64748b" style={styles.inputIcon} />
                     <TextInput
                       style={styles.input}
-                      placeholder="e.g. yourname@example.com"
+                      placeholder="you@example.com"
                       placeholderTextColor="#475569"
                       value={loginEmail}
                       onChangeText={setLoginEmail}
@@ -222,9 +254,9 @@ export const AuthScreen: React.FC<{ navigation: any }> = ({ navigation }) => {
                 </View>
 
                 <TouchableOpacity
-                  style={[styles.submitButton, loading && styles.buttonDisabled]}
+                  style={[styles.submitButton, anyBusy && styles.buttonDisabled]}
                   onPress={handleLogin}
-                  disabled={loading || googleLoading}
+                  disabled={anyBusy}
                 >
                   {loading ? (
                     <ActivityIndicator color="#090D16" size="small" />
@@ -235,19 +267,36 @@ export const AuthScreen: React.FC<{ navigation: any }> = ({ navigation }) => {
                     </>
                   )}
                 </TouchableOpacity>
+
+                <TouchableOpacity
+                  style={[styles.otpSecondaryBtn, anyBusy && styles.buttonDisabled]}
+                  onPress={handleOtpLogin}
+                  disabled={anyBusy}
+                >
+                  {otpLoading ? (
+                    <ActivityIndicator color="#38bdf8" size="small" />
+                  ) : (
+                    <>
+                      <Ionicons name="key-outline" size={15} color="#38bdf8" />
+                      <Text style={styles.otpSecondaryText}>Sign in via Email OTP</Text>
+                    </>
+                  )}
+                </TouchableOpacity>
               </View>
             )}
 
-            {/* 2. REGISTER FORM (First-time OTP confirmation) */}
+            {/* 2. REGISTER FORM */}
             {activeTab === 'register' && (
               <View style={styles.form}>
                 <View style={styles.inputGroup}>
-                  <Text style={styles.label}>Full Name <Text style={styles.req}>*</Text></Text>
+                  <Text style={styles.label}>
+                    Full Name <Text style={styles.req}>*</Text>
+                  </Text>
                   <View style={styles.inputWrapper}>
                     <Ionicons name="person-outline" size={18} color="#64748b" style={styles.inputIcon} />
                     <TextInput
                       style={styles.input}
-                      placeholder="e.g. Puneeth"
+                      placeholder="Your full name"
                       placeholderTextColor="#475569"
                       value={name}
                       onChangeText={setName}
@@ -256,12 +305,32 @@ export const AuthScreen: React.FC<{ navigation: any }> = ({ navigation }) => {
                 </View>
 
                 <View style={styles.inputGroup}>
-                  <Text style={styles.label}>Email Address <Text style={styles.req}>*</Text></Text>
+                  <Text style={styles.label}>
+                    User ID (Handle) <Text style={styles.req}>*</Text>
+                  </Text>
+                  <View style={styles.inputWrapper}>
+                    <Ionicons name="at-outline" size={18} color="#64748b" style={styles.inputIcon} />
+                    <TextInput
+                      style={styles.input}
+                      placeholder="e.g. alex_verify"
+                      placeholderTextColor="#475569"
+                      value={userId}
+                      onChangeText={setUserId}
+                      autoCapitalize="none"
+                      autoCorrect={false}
+                    />
+                  </View>
+                </View>
+
+                <View style={styles.inputGroup}>
+                  <Text style={styles.label}>
+                    Email Address <Text style={styles.req}>*</Text>
+                  </Text>
                   <View style={styles.inputWrapper}>
                     <Ionicons name="mail-outline" size={18} color="#64748b" style={styles.inputIcon} />
                     <TextInput
                       style={styles.input}
-                      placeholder="e.g. yourname@example.com"
+                      placeholder="you@example.com"
                       placeholderTextColor="#475569"
                       value={registerEmail}
                       onChangeText={setRegisterEmail}
@@ -273,7 +342,9 @@ export const AuthScreen: React.FC<{ navigation: any }> = ({ navigation }) => {
                 </View>
 
                 <View style={styles.inputGroup}>
-                  <Text style={styles.label}>Create Password <Text style={styles.req}>*</Text></Text>
+                  <Text style={styles.label}>
+                    Create Password <Text style={styles.req}>*</Text>
+                  </Text>
                   <View style={styles.inputWrapper}>
                     <Ionicons name="lock-closed-outline" size={18} color="#64748b" style={styles.inputIcon} />
                     <TextInput
@@ -296,7 +367,7 @@ export const AuthScreen: React.FC<{ navigation: any }> = ({ navigation }) => {
                     <Ionicons name="call-outline" size={18} color="#64748b" style={styles.inputIcon} />
                     <TextInput
                       style={styles.input}
-                      placeholder="+1 (555) 000-0000"
+                      placeholder="+91 9876543210"
                       placeholderTextColor="#475569"
                       value={phone}
                       onChangeText={setPhone}
@@ -308,14 +379,14 @@ export const AuthScreen: React.FC<{ navigation: any }> = ({ navigation }) => {
                 <View style={styles.otpNoticeBox}>
                   <Ionicons name="checkmark-circle" size={14} color="#06b6d4" />
                   <Text style={styles.otpNoticeText}>
-                    First-time registration sends a 4-digit OTP to confirm your email, then your password is saved for direct login.
+                    Registration sends a 4-digit OTP to confirm your email and activates your account with hashed password protection.
                   </Text>
                 </View>
 
                 <TouchableOpacity
-                  style={[styles.submitButton, loading && styles.buttonDisabled]}
+                  style={[styles.submitButton, anyBusy && styles.buttonDisabled]}
                   onPress={handleRegister}
-                  disabled={loading || googleLoading}
+                  disabled={anyBusy}
                 >
                   {loading ? (
                     <ActivityIndicator color="#090D16" size="small" />
@@ -333,7 +404,7 @@ export const AuthScreen: React.FC<{ navigation: any }> = ({ navigation }) => {
           {/* Footer badge */}
           <View style={styles.footer}>
             <Ionicons name="shield-checkmark" size={14} color="#10b981" />
-            <Text style={styles.footerText}>Encrypted Google OAuth & Password Security • Firebase</Text>
+            <Text style={styles.footerText}>Firebase Auth & Encrypted Session Security</Text>
           </View>
         </ScrollView>
       </KeyboardAvoidingView>
@@ -524,6 +595,22 @@ const styles = StyleSheet.create({
     color: '#090D16',
     fontSize: 14,
     fontWeight: '800',
+  },
+  otpSecondaryBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    height: 44,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: 'rgba(56, 189, 248, 0.35)',
+    backgroundColor: 'rgba(56, 189, 248, 0.08)',
+  },
+  otpSecondaryText: {
+    color: '#38bdf8',
+    fontSize: 13,
+    fontWeight: '700',
   },
   buttonDisabled: {
     opacity: 0.6,

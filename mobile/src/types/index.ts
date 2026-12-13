@@ -1,19 +1,30 @@
 export interface User {
   id: string;
+  userId?: string;
   name: string;
   email: string;
   phone?: string;
+  photoUrl?: string;
+  authProvider?: string;
   createdAt: string;
   lastLoginAt: string;
 }
 
+export interface UserStats {
+  totalScans: number;
+  realCount: number;
+  fakeCount: number;
+  unverifiedCount: number;
+  trustRating: number;
+}
+
 export interface OTPState {
   email: string;
-  code: string;
+  code?: string;
   expiresAt: number;
   purpose: 'login' | 'register';
   tempName?: string;
-  tempPassword?: string;
+  tempUserId?: string;
   tempPhone?: string;
 }
 

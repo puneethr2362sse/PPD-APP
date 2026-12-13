@@ -1,37 +1,44 @@
 import React, { useState } from 'react';
-import { 
-  View, 
-  Text, 
-  TextInput, 
-  TouchableOpacity, 
-  StyleSheet, 
-  FlatList, 
-  Image, 
-  Modal,
+import {
+  View,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  StyleSheet,
+  FlatList,
+  Image,
   Alert,
-  ScrollView
+  RefreshControl,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { useHistory } from '../context/HistoryContext';
 import { useAuth } from '../context/AuthContext';
 import { ScoreBadge } from '../components/ScoreBadge';
-import { ForensicSignals } from '../components/ForensicSignals';
-import { VerificationResult } from '../types';
+
+type HistoryFilter = 'ALL' | 'TEXT' | 'IMAGE' | 'REAL' | 'FAKE' | 'OTHER';
 
 export const HistoryScreen: React.FC<{ navigation: any }> = ({ navigation }) => {
-  const { history, removeScan, clearAll, refreshHistory } = useHistory();
+  const { history, removeScan, clearAll, refreshHistory, isRefreshing } = useHistory();
   const { currentUser } = useAuth();
 
   const [search, setSearch] = useState('');
-  const [filter, setFilter] = useState<'ALL' | 'TEXT' | 'IMAGE' | 'REAL' | 'FAKE'>('ALL');
-  const [selectedScan, setSelectedScan] = useState<VerificationResult | null>(null);
+  const [filter, setFilter] = useState<HistoryFilter>('ALL');
 
   const filteredHistory = history.filter((item) => {
     if (filter === 'TEXT' && item.type !== 'TEXT') return false;
     if (filter === 'IMAGE' && item.type !== 'IMAGE') return false;
     if (filter === 'REAL' && item.verdict !== 'REAL' && item.verdict !== 'TRUE') return false;
     if (filter === 'FAKE' && item.verdict !== 'FAKE' && item.verdict !== 'FALSE') return false;
+    if (
+      filter === 'OTHER' &&
+      (item.verdict === 'REAL' ||
+        item.verdict === 'TRUE' ||
+        item.verdict === 'FAKE' ||
+        item.verdict === 'FALSE')
+    ) {
+      return false;
+    }
 
     if (search.trim()) {
       const q = search.toLowerCase();
@@ -47,14 +54,34 @@ export const HistoryScreen: React.FC<{ navigation: any }> = ({ navigation }) => 
   const handleDelete = (id: string) => {
     Alert.alert('Delete Record', 'Are you sure you want to delete this scan?', [
       { text: 'Cancel', style: 'cancel' },
-      { text: 'Delete', style: 'destructive', onPress: () => removeScan(id) },
+      {
+        text: 'Delete',
+        style: 'destructive',
+        onPress: async () => {
+          try {
+            await removeScan(id);
+          } catch (err: any) {
+            Alert.alert('Delete Failed', err?.message || 'Could not delete scan record.');
+          }
+        },
+      },
     ]);
   };
 
   const handleClearAll = () => {
     Alert.alert('Clear History', 'Are you sure you want to clear your entire verification history?', [
       { text: 'Cancel', style: 'cancel' },
-      { text: 'Clear All', style: 'destructive', onPress: () => clearAll() },
+      {
+        text: 'Clear All',
+        style: 'destructive',
+        onPress: async () => {
+          try {
+            await clearAll();
+          } catch (err: any) {
+            Alert.alert('Clear Failed', err?.message || 'Could not clear history.');
+          }
+        },
+      },
     ]);
   };
 
@@ -66,7 +93,10 @@ export const HistoryScreen: React.FC<{ navigation: any }> = ({ navigation }) => 
           <View>
             <Text style={styles.title}>Scan History</Text>
             <Text style={styles.subTitle}>
-              Saved records for <Text style={styles.emailHighlight}>{currentUser?.name || 'Puneeth'}</Text>
+              Saved records for{' '}
+              <Text style={styles.emailHighlight}>
+                {currentUser?.name || currentUser?.email || 'Your Account'}
+              </Text>
             </Text>
           </View>
 
@@ -91,7 +121,7 @@ export const HistoryScreen: React.FC<{ navigation: any }> = ({ navigation }) => 
 
         {/* Filter Pills */}
         <View style={styles.filtersRow}>
-          {(['ALL', 'TEXT', 'IMAGE', 'REAL', 'FAKE'] as const).map((f) => (
+          {(['ALL', 'TEXT', 'IMAGE', 'REAL', 'FAKE', 'OTHER'] as const).map((f) => (
             <TouchableOpacity
               key={f}
               style={[styles.filterPill, filter === f && styles.filterPillActive]}
@@ -110,6 +140,14 @@ export const HistoryScreen: React.FC<{ navigation: any }> = ({ navigation }) => 
           keyExtractor={(item) => item.id}
           contentContainerStyle={styles.listContent}
           showsVerticalScrollIndicator={false}
+          refreshControl={
+            <RefreshControl
+              refreshing={isRefreshing}
+              onRefresh={() => void refreshHistory()}
+              tintColor="#06b6d4"
+              colors={['#06b6d4']}
+            />
+          }
           ListEmptyComponent={
             <View style={styles.emptyBox}>
               <Ionicons name="time-outline" size={48} color="#334155" />
@@ -127,7 +165,7 @@ export const HistoryScreen: React.FC<{ navigation: any }> = ({ navigation }) => 
             return (
               <TouchableOpacity
                 style={styles.itemCard}
-                onPress={() => setSelectedScan(item)}
+                onPress={() => navigation.navigate('Result', { result: item })}
                 activeOpacity={0.8}
               >
                 <View style={styles.itemTop}>
@@ -137,7 +175,12 @@ export const HistoryScreen: React.FC<{ navigation: any }> = ({ navigation }) => 
                       size={14}
                       color={isImage ? '#818cf8' : '#06b6d4'}
                     />
-                    <Text style={[styles.itemTypeText, { color: isImage ? '#818cf8' : '#06b6d4' }]}>
+                    <Text
+                      style={[
+                        styles.itemTypeText,
+                        { color: isImage ? '#818cf8' : '#06b6d4' },
+                      ]}
+                    >
                       {item.type}
                     </Text>
                     <Text style={styles.itemTime}>• {item.formattedDate}</Text>
@@ -151,16 +194,25 @@ export const HistoryScreen: React.FC<{ navigation: any }> = ({ navigation }) => 
                     <Image source={{ uri: item.imageUrl }} style={styles.itemThumb} />
                   )}
                   <View style={styles.itemContent}>
-                    <Text style={styles.itemPreview} numberOfLines={2}>{item.preview}</Text>
-                    <Text style={styles.itemExplanation} numberOfLines={1}>{item.explanation}</Text>
+                    <Text style={styles.itemPreview} numberOfLines={2}>
+                      {item.preview}
+                    </Text>
+                    <Text style={styles.itemExplanation} numberOfLines={1}>
+                      {item.explanation}
+                    </Text>
                   </View>
                 </View>
 
                 <View style={styles.itemFooter}>
                   <Text style={styles.confidenceText}>
-                    {typeof item.confidence === 'number' ? `Confidence: ${item.confidence}%` : (item.verdictLabel || item.verdict)}
+                    {typeof item.confidence === 'number'
+                      ? `Confidence: ${item.confidence}%`
+                      : item.verdictLabel || item.verdict}
                   </Text>
-                  <TouchableOpacity onPress={() => handleDelete(item.id)} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
+                  <TouchableOpacity
+                    onPress={() => handleDelete(item.id)}
+                    hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+                  >
                     <Ionicons name="trash-outline" size={14} color="#64748b" />
                   </TouchableOpacity>
                 </View>
@@ -168,32 +220,6 @@ export const HistoryScreen: React.FC<{ navigation: any }> = ({ navigation }) => 
             );
           }}
         />
-
-        {/* Modal for inspection */}
-        {selectedScan && (
-          <Modal visible={true} transparent={true} animationType="slide">
-            <View style={styles.modalOverlay}>
-              <View style={styles.modalCard}>
-                <View style={styles.modalHeader}>
-                  <Text style={styles.modalTitle}>{selectedScan.type} Archive</Text>
-                  <TouchableOpacity onPress={() => setSelectedScan(null)}>
-                    <Ionicons name="close" size={22} color="#FFFFFF" />
-                  </TouchableOpacity>
-                </View>
-
-                <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.modalScroll}>
-                  <ScoreBadge score={selectedScan.score} verdict={selectedScan.verdict} size="md" />
-
-                  <Text style={styles.modalSubHeader}>Forensic Reasoning</Text>
-                  <Text style={styles.modalReasoning}>{selectedScan.explanation}</Text>
-
-                  <Text style={styles.modalSubHeader}>Neural Signals</Text>
-                  <ForensicSignals signals={selectedScan.signals} />
-                </ScrollView>
-              </View>
-            </View>
-          </Modal>
-        )}
       </View>
     </SafeAreaView>
   );
@@ -258,11 +284,12 @@ const styles = StyleSheet.create({
   },
   filtersRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     gap: 6,
     marginBottom: 12,
   },
   filterPill: {
-    paddingHorizontal: 12,
+    paddingHorizontal: 10,
     paddingVertical: 6,
     borderRadius: 10,
     backgroundColor: '#0F1626',
@@ -361,46 +388,5 @@ const styles = StyleSheet.create({
     fontSize: 12,
     color: '#64748b',
     textAlign: 'center',
-  },
-  modalOverlay: {
-    flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.85)',
-    justifyContent: 'flex-end',
-  },
-  modalCard: {
-    backgroundColor: '#0F1626',
-    borderTopLeftRadius: 28,
-    borderTopRightRadius: 28,
-    padding: 20,
-    maxHeight: '85%',
-    borderWidth: 1,
-    borderColor: 'rgba(255, 255, 255, 0.1)',
-  },
-  modalHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: 16,
-  },
-  modalTitle: {
-    fontSize: 16,
-    fontWeight: '900',
-    color: '#FFFFFF',
-  },
-  modalScroll: {
-    paddingBottom: 20,
-    gap: 12,
-  },
-  modalSubHeader: {
-    fontSize: 12,
-    fontWeight: '800',
-    color: '#38bdf8',
-    textTransform: 'uppercase',
-    marginTop: 6,
-  },
-  modalReasoning: {
-    fontSize: 13,
-    color: '#cbd5e1',
-    lineHeight: 18,
   },
 });

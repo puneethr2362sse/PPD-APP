@@ -61,6 +61,14 @@ export const Share = {
   share: async () => ({ action: 'sharedAction' }),
 };
 
+export const RefreshControl = (props: any = {}) =>
+  React.createElement('div', { 'data-rn': 'RefreshControl' }, props.children);
+
+export const Linking = {
+  canOpenURL: async () => true,
+  openURL: async () => {},
+};
+
 // react-native-safe-area-context
 export const SafeAreaView = (props: any = {}) =>
   React.createElement('div', { 'data-rn': 'SafeAreaView' }, props.children);
@@ -74,6 +82,32 @@ export const requestMediaLibraryPermissionsAsync = async () => ({ status: 'grant
 export const requestCameraPermissionsAsync = async () => ({ status: 'granted' });
 export const launchImageLibraryAsync = async () => ({ canceled: true, assets: [] });
 export const launchCameraAsync = async () => ({ canceled: true, assets: [] });
+
+// expo-image-manipulator
+export const SaveFormat = { JPEG: 'jpeg', PNG: 'png', WEBP: 'webp' };
+export const manipulateAsync = async (uri: string) => ({
+  uri,
+  width: 64,
+  height: 64,
+  base64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+});
+
+// @react-native-google-signin/google-signin
+export const statusCodes = {
+  SIGN_IN_CANCELLED: 'SIGN_IN_CANCELLED',
+  IN_PROGRESS: 'IN_PROGRESS',
+  PLAY_SERVICES_NOT_AVAILABLE: 'PLAY_SERVICES_NOT_AVAILABLE',
+};
+export const isSuccessResponse = (res: any) => res?.type === 'success';
+export const isCancelledResponse = (res: any) => res?.type === 'cancelled';
+export const isErrorWithCode = (err: any) => Boolean(err && typeof err.code === 'string');
+export const GoogleSignin = {
+  configure: () => {},
+  hasPlayServices: async () => true,
+  signIn: async () => ({ type: 'cancelled', data: null }),
+  getTokens: async () => ({ idToken: '', accessToken: '' }),
+  signOut: async () => null,
+};
 
 // @react-navigation/*
 export const NavigationContainer = (props: any = {}) =>

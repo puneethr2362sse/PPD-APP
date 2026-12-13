@@ -46,5 +46,11 @@ mobile/.expo/
 
 # Local database & test state
 server/data/firestore_store.json
+server/data/*.json
+server/data/*.tmp
+reports/migration-*.json
 reports/test-summary.json
 reports/raw-test-results.json
+
+.vercel
+.env*

@@ -19,10 +19,11 @@ import { ProfileScreen } from '../screens/ProfileScreen';
 const RootStack = createNativeStackNavigator();
 const AuthStack = createNativeStackNavigator();
 const HomeStack = createNativeStackNavigator();
+const TextStack = createNativeStackNavigator();
+const ImageStack = createNativeStackNavigator();
 const HistoryStack = createNativeStackNavigator();
 const Tab = createBottomTabNavigator();
 
-// Auth Flow Navigator
 function AuthNavigator() {
   return (
     <AuthStack.Navigator screenOptions={{ headerShown: false, animation: 'fade' }}>
@@ -32,7 +33,6 @@ function AuthNavigator() {
   );
 }
 
-// Home Stack Navigator (with Scan & Result screens)
 function HomeStackNavigator() {
   return (
     <HomeStack.Navigator screenOptions={{ headerShown: false }}>
@@ -44,7 +44,24 @@ function HomeStackNavigator() {
   );
 }
 
-// History Stack Navigator
+function TextStackNavigator() {
+  return (
+    <TextStack.Navigator screenOptions={{ headerShown: false }}>
+      <TextStack.Screen name="TextScan" component={TextScanScreen} />
+      <TextStack.Screen name="Result" component={ResultScreen} />
+    </TextStack.Navigator>
+  );
+}
+
+function ImageStackNavigator() {
+  return (
+    <ImageStack.Navigator screenOptions={{ headerShown: false }}>
+      <ImageStack.Screen name="ImageScan" component={ImageScanScreen} />
+      <ImageStack.Screen name="Result" component={ResultScreen} />
+    </ImageStack.Navigator>
+  );
+}
+
 function HistoryStackNavigator() {
   return (
     <HistoryStack.Navigator screenOptions={{ headerShown: false }}>
@@ -54,7 +71,6 @@ function HistoryStackNavigator() {
   );
 }
 
-// Authenticated Bottom Tabs Navigator
 function MainTabNavigator() {
   return (
     <Tab.Navigator
@@ -74,7 +90,7 @@ function MainTabNavigator() {
           fontSize: 10,
           fontWeight: '700',
         },
-        tabBarIcon: ({ focused, color, size }) => {
+        tabBarIcon: ({ focused, color }) => {
           let iconName: any = 'home';
 
           if (route.name === 'HomeTab') {
@@ -94,8 +110,8 @@ function MainTabNavigator() {
       })}
     >
       <Tab.Screen name="HomeTab" component={HomeStackNavigator} options={{ title: 'Home' }} />
-      <Tab.Screen name="TextTab" component={TextScanScreen} options={{ title: 'Text' }} />
-      <Tab.Screen name="ImageTab" component={ImageScanScreen} options={{ title: 'Image' }} />
+      <Tab.Screen name="TextTab" component={TextStackNavigator} options={{ title: 'Text' }} />
+      <Tab.Screen name="ImageTab" component={ImageStackNavigator} options={{ title: 'Image' }} />
       <Tab.Screen name="HistoryTab" component={HistoryStackNavigator} options={{ title: 'History' }} />
       <Tab.Screen name="ProfileTab" component={ProfileScreen} options={{ title: 'Profile' }} />
     </Tab.Navigator>
@@ -107,7 +123,14 @@ export const AppNavigator: React.FC = () => {
 
   if (isLoading) {
     return (
-      <View style={{ flex: 1, backgroundColor: '#090D16', alignItems: 'center', justifyContent: 'center' }}>
+      <View
+        style={{
+          flex: 1,
+          backgroundColor: '#090D16',
+          alignItems: 'center',
+          justifyContent: 'center',
+        }}
+      >
         <ActivityIndicator color="#06b6d4" size="large" />
       </View>
     );

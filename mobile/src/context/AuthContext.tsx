@@ -1,7 +1,20 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useRef, useCallback } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { User, OTPState } from '../types';
-import { api, clearMobileAuthToken, setMobileAuthToken } from '../services/api';
+import {
+  api,
+  ApiError,
+  clearMobileAuthToken,
+  getMobileAuthToken,
+  setMobileAuthToken,
+  setUnauthorizedHandler,
+} from '../services/api';
+import {
+  registerWithFirebaseEmail,
+  signInWithFirebaseEmail,
+  signInWithGoogleFirebase,
+  signOutFirebaseMobile,
+} from '../services/firebaseAuth';
 
 const STORAGE_SESSION_KEY = 'verifyai_mobile_session';
 const STORAGE_OTP_KEY = 'verifyai_mobile_otp';
@@ -11,11 +24,35 @@ interface AuthContextType {
   isAuthenticated: boolean;
   isLoading: boolean;
   pendingOTP: OTPState | null;
-  loginWithPassword: (email: string, password: string) => Promise<{ success: boolean; user?: User; error?: string }>;
-  loginWithGoogle: (email?: string, name?: string) => Promise<{ success: boolean; user?: User; error?: string }>;
-  startRegister: (name: string, email: string, password: string, phone?: string) => Promise<{ success: boolean; error?: string; otpState?: OTPState }>;
+  loginWithPassword: (
+    email: string,
+    password: string
+  ) => Promise<{ success: boolean; user?: User; error?: string; passwordResetRequired?: boolean }>;
+  loginWithGoogle: () => Promise<{
+    success: boolean;
+    cancelled?: boolean;
+    user?: User;
+    error?: string;
+  }>;
+  loginWithOtp: (
+    email: string
+  ) => Promise<{ success: boolean; error?: string; otpState?: OTPState }>;
+  startRegister: (
+    name: string,
+    userId: string,
+    email: string,
+    password: string,
+    phone?: string
+  ) => Promise<{ success: boolean; error?: string; otpState?: OTPState }>;
   verifyOTP: (code: string) => Promise<{ success: boolean; user?: User; error?: string }>;
   resendOTP: () => Promise<{ success: boolean; error?: string; otpState?: OTPState }>;
+  updateProfile: (updates: {
+    name?: string;
+    userId?: string;
+    phone?: string;
+    photoUrl?: string;
+  }) => Promise<{ success: boolean; user?: User; error?: string }>;
+  refreshProfile: () => Promise<void>;
   logout: () => Promise<void>;
 }
 
@@ -25,44 +62,130 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [pendingOTP, setPendingOTP] = useState<OTPState | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
+  const regPasswordRef = useRef<string | null>(null);
 
-  // Restore native session on mount
+  const clearLocalSession = useCallback(async () => {
+    setCurrentUser(null);
+    await clearMobileAuthToken();
+    await AsyncStorage.removeItem(STORAGE_SESSION_KEY).catch(() => {});
+  }, []);
+
+  const logout = useCallback(async () => {
+    regPasswordRef.current = null;
+    setCurrentUser(null);
+    setPendingOTP(null);
+    await signOutFirebaseMobile();
+    await clearMobileAuthToken();
+    await AsyncStorage.removeItem(STORAGE_SESSION_KEY).catch(() => {});
+    await AsyncStorage.removeItem(STORAGE_OTP_KEY).catch(() => {});
+  }, []);
+
   useEffect(() => {
+    setUnauthorizedHandler(() => {
+      void clearLocalSession();
+    });
+    return () => setUnauthorizedHandler(null);
+  }, [clearLocalSession]);
+
+  // Restore & validate native session on mount
+  useEffect(() => {
+    let mounted = true;
     async function loadSession() {
       try {
-        const storedUser = await AsyncStorage.getItem(STORAGE_SESSION_KEY);
-        const storedOtp = await AsyncStorage.getItem(STORAGE_OTP_KEY);
-        if (storedUser) {
-          setCurrentUser(JSON.parse(storedUser));
+        const [storedUserRaw, storedOtpRaw, token] = await Promise.all([
+          AsyncStorage.getItem(STORAGE_SESSION_KEY),
+          AsyncStorage.getItem(STORAGE_OTP_KEY),
+          getMobileAuthToken(),
+        ]);
+
+        if (storedOtpRaw && mounted) {
+          try {
+            const parsedOtp = JSON.parse(storedOtpRaw) as OTPState;
+            if (parsedOtp?.expiresAt && Date.now() <= parsedOtp.expiresAt) {
+              setPendingOTP(parsedOtp);
+            } else {
+              await AsyncStorage.removeItem(STORAGE_OTP_KEY);
+            }
+          } catch {
+            await AsyncStorage.removeItem(STORAGE_OTP_KEY);
+          }
         }
-        if (storedOtp) {
-          setPendingOTP(JSON.parse(storedOtp));
+
+        if (!token) {
+          await AsyncStorage.removeItem(STORAGE_SESSION_KEY);
+          if (mounted) setCurrentUser(null);
+          return;
+        }
+
+        let cachedUser: User | null = null;
+        if (storedUserRaw) {
+          try {
+            cachedUser = JSON.parse(storedUserRaw);
+          } catch {
+            await AsyncStorage.removeItem(STORAGE_SESSION_KEY);
+          }
+        }
+
+        try {
+          const res = await api.get<{ success: boolean; user?: User }>('/auth/me');
+          if (mounted && res.success && res.user) {
+            setCurrentUser(res.user);
+            await AsyncStorage.setItem(STORAGE_SESSION_KEY, JSON.stringify(res.user));
+            return;
+          }
+        } catch (err: any) {
+          if (err instanceof ApiError && (err.status === 401 || err.status === 404)) {
+            await clearLocalSession();
+            return;
+          }
+          // Offline or transient 5xx: retain cached session when JWT token is present locally
+          if (mounted && cachedUser) {
+            setCurrentUser(cachedUser);
+            return;
+          }
         }
       } catch (err) {
         console.warn('Error loading mobile session:', err);
       } finally {
-        setIsLoading(false);
+        if (mounted) setIsLoading(false);
       }
     }
-    loadSession();
-  }, []);
 
-  // Direct login with email + password
+    void loadSession();
+    return () => {
+      mounted = false;
+    };
+  }, [clearLocalSession]);
+
+  // Direct login with email + password (verifies Firebase Client Auth when present + Backend Session JWT)
   const loginWithPassword = async (email: string, password: string) => {
     const cleanEmail = email.trim().toLowerCase();
-
     const emailRegex = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
     if (!emailRegex.test(cleanEmail)) {
       return { success: false, error: 'Please enter a valid email address.' };
     }
-
     if (!password) {
       return { success: false, error: 'Please enter your password.' };
     }
 
+    // Attempt Firebase client authentication so firebaseIdToken can sync or verify cleanly
+    const fbRes = await signInWithFirebaseEmail(cleanEmail, password).catch(() => ({
+      success: false as const,
+      idToken: undefined,
+    }));
+
     try {
-      const res = await api.post('/auth/login', { email: cleanEmail, password });
-      if (res.success && res.user) {
+      const res = await api.post(
+        '/auth/login',
+        {
+          email: cleanEmail,
+          password,
+          ...(fbRes.success && fbRes.idToken ? { firebaseIdToken: fbRes.idToken } : {}),
+        },
+        { skipUnauthorizedNotify: true }
+      );
+
+      if (res.success && res.user && res.token) {
         setCurrentUser(res.user);
         setPendingOTP(null);
         await setMobileAuthToken(res.token);
@@ -72,23 +195,35 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
       return { success: false, error: res.error || 'Login failed.' };
     } catch (err: any) {
-      return { success: false, error: err.message || 'Incorrect email or password.' };
+      const passwordResetRequired =
+        err instanceof ApiError &&
+        err.status === 403 &&
+        /password reset/i.test(err.message);
+      return {
+        success: false,
+        error: err?.message || 'Incorrect email or password.',
+        passwordResetRequired,
+      };
     }
   };
 
-  // Direct login with Google
-  const loginWithGoogle = async (email?: string, name?: string) => {
-    const cleanEmail = email?.trim().toLowerCase();
-    if (!cleanEmail) {
-      return { success: false, error: 'Please enter your Google account email to sign in.' };
+  // Native Google Sign-In -> Firebase ID Token -> Backend /api/auth/google
+  const loginWithGoogle = async () => {
+    const fbRes = await signInWithGoogleFirebase();
+    if (fbRes.cancelled) {
+      return { success: false, cancelled: true, error: fbRes.error };
+    }
+    if (!fbRes.success || !fbRes.idToken) {
+      return { success: false, error: fbRes.error || 'Google authentication was not completed.' };
     }
 
     try {
-      const res = await api.post('/auth/google', {
-        email: cleanEmail,
-        name: name?.trim() || cleanEmail.split('@')[0],
-      });
-      if (res.success && res.user) {
+      const res = await api.post(
+        '/auth/google',
+        { idToken: fbRes.idToken },
+        { skipUnauthorizedNotify: true }
+      );
+      if (res.success && res.user && res.token) {
         setCurrentUser(res.user);
         setPendingOTP(null);
         await setMobileAuthToken(res.token);
@@ -96,19 +231,58 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         await AsyncStorage.removeItem(STORAGE_OTP_KEY);
         return { success: true, user: res.user };
       }
-      return { success: false, error: res.error || 'Google login failed.' };
+      return { success: false, error: res.error || 'Google authentication failed.' };
     } catch (err: any) {
-      return { success: false, error: err.message || 'Google authentication failed.' };
+      return { success: false, error: err?.message || 'Google authentication failed.' };
     }
   };
 
-  // Initial registration (generates 4-digit OTP)
-  const startRegister = async (name: string, email: string, password: string, phone?: string) => {
+  // Passwordless OTP login
+  const loginWithOtp = async (email: string) => {
+    const cleanEmail = email.trim().toLowerCase();
+    const emailRegex = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
+    if (!emailRegex.test(cleanEmail)) {
+      return { success: false, error: 'Please enter your registered email address.' };
+    }
+
+    try {
+      regPasswordRef.current = null;
+      const res = await api.post(
+        '/auth/login-otp',
+        { email: cleanEmail },
+        { skipUnauthorizedNotify: true }
+      );
+      if (res.success && res.otpState) {
+        setPendingOTP(res.otpState);
+        await AsyncStorage.setItem(STORAGE_OTP_KEY, JSON.stringify(res.otpState));
+        return { success: true, otpState: res.otpState };
+      }
+      return { success: false, error: res.error || 'Failed to send login OTP.' };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Could not initiate OTP login.' };
+    }
+  };
+
+  // Initial registration (collects Name, User ID, Email, Password, Phone & sends 4-digit OTP)
+  const startRegister = async (
+    name: string,
+    userId: string,
+    email: string,
+    password: string,
+    phone?: string
+  ) => {
     const cleanEmail = email.trim().toLowerCase();
     const cleanName = name.trim();
+    const cleanUserId = userId.trim();
 
     if (!cleanName) {
       return { success: false, error: 'Full name is required.' };
+    }
+    if (!cleanUserId || !/^[a-zA-Z0-9_-]{3,30}$/.test(cleanUserId)) {
+      return {
+        success: false,
+        error: 'User ID must be 3-30 characters (letters, numbers, underscores, or hyphens).',
+      };
     }
 
     const emailRegex = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
@@ -120,40 +294,67 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return { success: false, error: 'Password must be at least 6 characters.' };
     }
 
-    const cleanUserId = cleanEmail.split('@')[0].replace(/[^a-zA-Z0-9_]/g, '') || ('user_' + Math.random().toString(36).substring(2, 6));
-
     try {
-      const res = await api.post('/auth/register', {
-        name: cleanName,
-        userId: cleanUserId,
-        email: cleanEmail,
-        password,
-        phone: phone?.trim() || undefined,
-      });
+      const res = await api.post(
+        '/auth/register',
+        {
+          name: cleanName,
+          userId: cleanUserId,
+          email: cleanEmail,
+          password,
+          phone: phone?.trim() || undefined,
+        },
+        { skipUnauthorizedNotify: true }
+      );
 
       if (res.success && res.otpState) {
+        regPasswordRef.current = password;
         setPendingOTP(res.otpState);
         await AsyncStorage.setItem(STORAGE_OTP_KEY, JSON.stringify(res.otpState));
         return { success: true, otpState: res.otpState };
       }
       return { success: false, error: res.error || 'Registration failed.' };
     } catch (err: any) {
-      return { success: false, error: err.message || 'Registration failed. Please check connection.' };
+      return { success: false, error: err?.message || 'Registration failed. Please check connection.' };
     }
   };
 
   const verifyOTP = async (code: string) => {
     if (!pendingOTP) {
-      return { success: false, error: 'OTP session expired. Please restart.' };
+      return { success: false, error: 'OTP session expired. Please request a new code.' };
+    }
+    if (Date.now() > pendingOTP.expiresAt) {
+      setPendingOTP(null);
+      await AsyncStorage.removeItem(STORAGE_OTP_KEY).catch(() => {});
+      return { success: false, error: 'OTP code has expired. Please request a new code.' };
+    }
+
+    let firebaseIdToken: string | undefined;
+    if (pendingOTP.purpose === 'register' && regPasswordRef.current) {
+      const fbRes = await registerWithFirebaseEmail(
+        pendingOTP.tempName || 'User',
+        pendingOTP.email,
+        regPasswordRef.current
+      ).catch(() => ({ success: false as const, idToken: undefined }));
+      if (fbRes.success && fbRes.idToken) {
+        firebaseIdToken = fbRes.idToken;
+      }
     }
 
     try {
-      const res = await api.post('/auth/verify-otp', {
-        email: pendingOTP.email,
-        code: code.trim(),
-      });
+      const res = await api.post(
+        '/auth/verify-otp',
+        {
+          email: pendingOTP.email,
+          code: code.trim(),
+          ...(firebaseIdToken ? { firebaseIdToken } : {}),
+          ...(pendingOTP.tempUserId ? { userId: pendingOTP.tempUserId } : {}),
+        },
+        { skipUnauthorizedNotify: true }
+      );
 
-      if (res.success && res.user) {
+      if (res.success && res.user && res.token) {
+        regPasswordRef.current = null;
         setCurrentUser(res.user);
         setPendingOTP(null);
         await setMobileAuthToken(res.token);
@@ -163,34 +364,64 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
       return { success: false, error: res.error || 'Incorrect OTP entered.' };
     } catch (err: any) {
-      return { success: false, error: err.message || 'Incorrect OTP entered.' };
+      return { success: false, error: err?.message || 'Incorrect OTP entered.' };
     }
   };
 
   const resendOTP = async () => {
     if (!pendingOTP) {
-      return { success: false, error: 'No active session.' };
+      return { success: false, error: 'No active verification session. Please restart.' };
     }
     try {
-      const res = await api.post('/auth/resend-otp', { email: pendingOTP.email });
+      const res = await api.post(
+        '/auth/resend-otp',
+        { email: pendingOTP.email },
+        { skipUnauthorizedNotify: true }
+      );
       if (res.success && res.otpState) {
         setPendingOTP(res.otpState);
         await AsyncStorage.setItem(STORAGE_OTP_KEY, JSON.stringify(res.otpState));
         return { success: true, otpState: res.otpState };
       }
-      return { success: false, error: res.error };
+      return { success: false, error: res.error || 'Failed to resend OTP.' };
     } catch (err: any) {
-      return { success: false, error: err.message };
+      return { success: false, error: err?.message || 'Failed to resend OTP.' };
     }
   };
 
-  const logout = async () => {
-    setCurrentUser(null);
-    setPendingOTP(null);
-    await clearMobileAuthToken();
-    await AsyncStorage.removeItem(STORAGE_SESSION_KEY);
-    await AsyncStorage.removeItem(STORAGE_OTP_KEY);
+  const updateProfile = async (updates: {
+    name?: string;
+    userId?: string;
+    phone?: string;
+    photoUrl?: string;
+  }) => {
+    try {
+      const res = await api.put<{ success: boolean; user?: User; error?: string }>(
+        '/auth/profile',
+        updates
+      );
+      if (res.success && res.user) {
+        setCurrentUser(res.user);
+        await AsyncStorage.setItem(STORAGE_SESSION_KEY, JSON.stringify(res.user));
+        return { success: true, user: res.user };
+      }
+      return { success: false, error: res.error || 'Failed to update profile.' };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Failed to update profile.' };
+    }
   };
+
+  const refreshProfile = useCallback(async () => {
+    try {
+      const res = await api.get<{ success: boolean; user?: User }>('/auth/me');
+      if (res.success && res.user) {
+        setCurrentUser(res.user);
+        await AsyncStorage.setItem(STORAGE_SESSION_KEY, JSON.stringify(res.user));
+      }
+    } catch {
+      // handled gracefully by api unauthorized handler or offline fallback
+    }
+  }, []);
 
   return (
     <AuthContext.Provider
@@ -201,9 +432,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         pendingOTP,
         loginWithPassword,
         loginWithGoogle,
+        loginWithOtp,
         startRegister,
         verifyOTP,
         resendOTP,
+        updateProfile,
+        refreshProfile,
         logout,
       }}
     >

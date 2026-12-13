@@ -1,13 +1,13 @@
 import React, { useState, useEffect } from 'react';
-import { 
-  View, 
-  Text, 
-  TextInput, 
-  TouchableOpacity, 
-  StyleSheet, 
-  ScrollView, 
+import {
+  View,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  StyleSheet,
+  ScrollView,
   ActivityIndicator,
-  Alert 
+  Alert,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
@@ -18,17 +18,20 @@ import { api } from '../services/api';
 const SAMPLE_CLAIMS = [
   {
     type: 'FAKE',
-    label: 'Fake Hoax Claim',
+    label: 'Medical Misinformation Example',
     text: 'BREAKING: Secret cure discovered that completely eliminates all cancer and diabetes in 48 hours without medicine, but government is hiding it from public. Share before it gets deleted!',
   },
   {
     type: 'REAL',
-    label: 'Verified Scientific News',
+    label: 'Scientific News Example',
     text: 'NASA announced that spectroscopic observations from the James Webb Space Telescope have detected methane and carbon dioxide in the atmosphere of habitable-zone exoplanet K2-18 b.',
-  }
+  },
 ];
 
-export const TextScanScreen: React.FC<{ navigation: any; route: any }> = ({ navigation, route }) => {
+export const TextScanScreen: React.FC<{ navigation: any; route: any }> = ({
+  navigation,
+  route,
+}) => {
   const [text, setText] = useState('');
   const [scanning, setScanning] = useState(false);
 
@@ -36,10 +39,10 @@ export const TextScanScreen: React.FC<{ navigation: any; route: any }> = ({ navi
   const { addScan } = useHistory();
 
   useEffect(() => {
-    if (route.params?.prefilledText) {
+    if (route?.params?.prefilledText) {
       setText(route.params.prefilledText);
     }
-  }, [route.params]);
+  }, [route?.params?.prefilledText]);
 
   const handleScan = async () => {
     const clean = text.trim();
@@ -49,15 +52,13 @@ export const TextScanScreen: React.FC<{ navigation: any; route: any }> = ({ navi
     }
 
     setScanning(true);
-
     try {
-      const res = await api.post('/verify/text', {
-        text: clean,
-        email: currentUser?.email || 'demo@example.com',
-      });
+      const payload: Record<string, any> = { text: clean };
+      if (currentUser?.email) {
+        payload.email = currentUser.email;
+      }
 
-      setScanning(false);
-
+      const res = await api.post('/verify/text', payload);
       if (res.success && res.result) {
         addScan(res.result);
         navigation.navigate('Result', { result: res.result });
@@ -65,21 +66,28 @@ export const TextScanScreen: React.FC<{ navigation: any; route: any }> = ({ navi
         Alert.alert('Scan Failed', res.error || 'Unable to complete verification.');
       }
     } catch (err: any) {
+      Alert.alert('Verification Error', err?.message || 'Unable to reach verification server.');
+    } finally {
       setScanning(false);
-      Alert.alert('Connection Error', 'Could not reach backend verification server.');
     }
   };
+
+  const canGoBack = Boolean(navigation?.canGoBack?.());
 
   return (
     <SafeAreaView style={styles.safeArea}>
       <ScrollView contentContainerStyle={styles.scrollContent} keyboardShouldPersistTaps="handled">
         {/* Header */}
         <View style={styles.header}>
-          <TouchableOpacity style={styles.backBtn} onPress={() => navigation.goBack()}>
-            <Ionicons name="arrow-back" size={22} color="#FFFFFF" />
-          </TouchableOpacity>
+          {canGoBack ? (
+            <TouchableOpacity style={styles.backBtn} onPress={() => navigation.goBack()}>
+              <Ionicons name="arrow-back" size={22} color="#FFFFFF" />
+            </TouchableOpacity>
+          ) : (
+            <View style={{ width: 34 }} />
+          )}
           <Text style={styles.headerTitle}>Text Verification</Text>
-          <View style={{ width: 22 }} />
+          <View style={{ width: 34 }} />
         </View>
 
         {/* Input Card */}
@@ -110,7 +118,7 @@ export const TextScanScreen: React.FC<{ navigation: any; route: any }> = ({ navi
 
           <TouchableOpacity
             style={[styles.scanBtn, (!text.trim() || scanning) && styles.btnDisabled]}
-            onPress={handleScan}
+            onPress={() => void handleScan()}
             disabled={!text.trim() || scanning}
           >
             {scanning ? (
@@ -128,7 +136,7 @@ export const TextScanScreen: React.FC<{ navigation: any; route: any }> = ({ navi
         </View>
 
         {/* Quick Test Samples */}
-        <Text style={styles.sampleHeader}>Quick Test Demo Samples (Tap to load):</Text>
+        <Text style={styles.sampleHeader}>Sample Claims (Tap to load):</Text>
 
         <View style={styles.samplesList}>
           {SAMPLE_CLAIMS.map((sample, idx) => {
@@ -142,13 +150,20 @@ export const TextScanScreen: React.FC<{ navigation: any; route: any }> = ({ navi
               >
                 <View style={styles.sampleTop}>
                   <View style={[styles.sampleBadge, isReal ? styles.badgeReal : styles.badgeFake]}>
-                    <Text style={[styles.sampleBadgeText, { color: isReal ? '#34d399' : '#fb7185' }]}>
+                    <Text
+                      style={[
+                        styles.sampleBadgeText,
+                        { color: isReal ? '#34d399' : '#fb7185' },
+                      ]}
+                    >
                       {sample.label}
                     </Text>
                   </View>
                   <Text style={styles.loadText}>Load ↗</Text>
                 </View>
-                <Text style={styles.sampleText} numberOfLines={2}>{sample.text}</Text>
+                <Text style={styles.sampleText} numberOfLines={2}>
+                  {sample.text}
+                </Text>
               </TouchableOpacity>
             );
           })}

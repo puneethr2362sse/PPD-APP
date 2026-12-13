@@ -1,12 +1,12 @@
 import React, { useState } from 'react';
-import { 
-  View, 
-  Text, 
-  TouchableOpacity, 
-  StyleSheet, 
-  ScrollView, 
+import {
+  View,
+  Text,
+  TouchableOpacity,
+  StyleSheet,
+  ScrollView,
   ActivityIndicator,
-  Alert 
+  Alert,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
@@ -22,7 +22,7 @@ export const OtpScreen: React.FC<{ navigation: any; route: any }> = ({ navigatio
   const { pendingOTP, verifyOTP, resendOTP } = useAuth();
 
   const targetEmail = route.params?.email || pendingOTP?.email || 'your email';
-  const demoCode = pendingOTP?.code || '4837';
+  const serverIssuedCode = pendingOTP?.code;
 
   const handleVerify = async (codeToVerify: string = otpValue) => {
     setError('');
@@ -37,20 +37,16 @@ export const OtpScreen: React.FC<{ navigation: any; route: any }> = ({ navigatio
 
     if (!res.success) {
       setError(res.error || 'Verification failed.');
-      return;
     }
-
-    // React Navigation will automatically switch to MainTabs based on isAuthenticated state!
   };
 
   const handleAutoFill = () => {
-    if (demoCode) {
-      setOtpValue(demoCode);
-      setError('');
-      setTimeout(() => {
-        handleVerify(demoCode);
-      }, 300);
-    }
+    if (!serverIssuedCode) return;
+    setOtpValue(serverIssuedCode);
+    setError('');
+    setTimeout(() => {
+      void handleVerify(serverIssuedCode);
+    }, 200);
   };
 
   const handleResend = async () => {
@@ -60,7 +56,7 @@ export const OtpScreen: React.FC<{ navigation: any; route: any }> = ({ navigatio
     const res = await resendOTP();
     setLoading(false);
     if (res.success) {
-      Alert.alert('OTP Sent', 'A new verification code has been dispatched.');
+      Alert.alert('OTP Sent', 'A new verification code has been generated.');
     } else {
       setError(res.error || 'Failed to resend OTP.');
     }
@@ -72,7 +68,7 @@ export const OtpScreen: React.FC<{ navigation: any; route: any }> = ({ navigatio
         {/* Back Button */}
         <TouchableOpacity style={styles.backBtn} onPress={() => navigation.goBack()}>
           <Ionicons name="arrow-back" size={20} color="#94a3b8" />
-          <Text style={styles.backText}>Change Email</Text>
+          <Text style={styles.backText}>Back</Text>
         </TouchableOpacity>
 
         {/* Header */}
@@ -88,21 +84,22 @@ export const OtpScreen: React.FC<{ navigation: any; route: any }> = ({ navigatio
 
           <Text style={styles.title}>Enter Verification Code</Text>
           <Text style={styles.subtitle}>
-            We sent a secure 4-digit code to{' '}
+            Enter the 4-digit verification code for{' '}
             <Text style={styles.emailHighlight}>{targetEmail}</Text>
           </Text>
 
-          {/* DEMO OTP BANNER */}
-          <View style={styles.demoBanner}>
-            <View style={styles.demoBannerLeft}>
-              <Text style={styles.demoBannerLabel}>DEMO MODE OTP</Text>
-              <Text style={styles.demoBannerCode}>{demoCode}</Text>
-            </View>
+          {!!serverIssuedCode && (
+            <View style={styles.otpBanner}>
+              <View style={styles.otpBannerLeft}>
+                <Text style={styles.otpBannerLabel}>ISSUED VERIFICATION OTP</Text>
+                <Text style={styles.otpBannerCode}>{serverIssuedCode}</Text>
+              </View>
 
-            <TouchableOpacity style={styles.autoFillBtn} onPress={handleAutoFill}>
-              <Text style={styles.autoFillText}>Auto-fill</Text>
-            </TouchableOpacity>
-          </View>
+              <TouchableOpacity style={styles.autoFillBtn} onPress={handleAutoFill} disabled={loading}>
+                <Text style={styles.autoFillText}>Fill & Verify</Text>
+              </TouchableOpacity>
+            </View>
+          )}
 
           {/* Error Message */}
           {!!error && (
@@ -120,7 +117,7 @@ export const OtpScreen: React.FC<{ navigation: any; route: any }> = ({ navigatio
               setError('');
             }}
             onComplete={(completedVal) => {
-              handleVerify(completedVal);
+              void handleVerify(completedVal);
             }}
             disabled={loading}
             hasError={!!error}
@@ -132,7 +129,7 @@ export const OtpScreen: React.FC<{ navigation: any; route: any }> = ({ navigatio
               styles.verifyBtn,
               (otpValue.length < 4 || loading) && styles.btnDisabled,
             ]}
-            onPress={() => handleVerify()}
+            onPress={() => void handleVerify()}
             disabled={otpValue.length < 4 || loading}
           >
             {loading ? (
@@ -140,7 +137,7 @@ export const OtpScreen: React.FC<{ navigation: any; route: any }> = ({ navigatio
             ) : (
               <>
                 <Ionicons name="checkmark-circle" size={18} color="#090D16" />
-                <Text style={styles.verifyBtnText}>Verify & Enter Dashboard</Text>
+                <Text style={styles.verifyBtnText}>Verify & Continue</Text>
               </>
             )}
           </TouchableOpacity>
@@ -219,7 +216,7 @@ const styles = StyleSheet.create({
     color: '#38bdf8',
     fontWeight: '700',
   },
-  demoBanner: {
+  otpBanner: {
     width: '100%',
     flexDirection: 'row',
     alignItems: 'center',
@@ -231,16 +228,16 @@ const styles = StyleSheet.create({
     borderColor: 'rgba(6, 182, 212, 0.3)',
     marginBottom: 16,
   },
-  demoBannerLeft: {
+  otpBannerLeft: {
     flexDirection: 'column',
   },
-  demoBannerLabel: {
+  otpBannerLabel: {
     fontSize: 9,
     fontWeight: '800',
     color: '#06b6d4',
     letterSpacing: 0.5,
   },
-  demoBannerCode: {
+  otpBannerCode: {
     fontSize: 18,
     fontWeight: '900',
     color: '#FFFFFF',

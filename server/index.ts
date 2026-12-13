@@ -5,6 +5,7 @@ import { authRouter } from './routes/auth.js';
 import { verifyRouter } from './routes/verify.js';
 import { historyRouter } from './routes/history.js';
 import { newsRouter } from './routes/news.js';
+import { firestoreDB } from './firebaseConfig.js';
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -47,7 +48,13 @@ app.use('/api/news', newsRouter);
 
 // Health check
 app.get('/api/health', (req, res) => {
-  res.json({ status: 'ok', database: 'Firebase / Firestore', timestamp: new Date().toISOString() });
+  const dbHealth = firestoreDB.getDatabaseHealth();
+  res.json({
+    status: 'ok',
+    database: 'Firebase / Firestore',
+    persistence: dbHealth,
+    timestamp: new Date().toISOString(),
+  });
 });
 
 // Safe error handler (prevents leaking stack traces or internal secrets)

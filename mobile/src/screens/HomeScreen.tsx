@@ -1,11 +1,12 @@
-import React, { useState, useEffect } from 'react';
-import { 
-  View, 
-  Text, 
-  TouchableOpacity, 
-  StyleSheet, 
-  ScrollView, 
-  Image 
+import React, { useState, useEffect, useCallback } from 'react';
+import {
+  View,
+  Text,
+  TouchableOpacity,
+  StyleSheet,
+  ScrollView,
+  ActivityIndicator,
+  RefreshControl,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
@@ -17,32 +18,64 @@ import { NewsItem } from '../types';
 
 export const HomeScreen: React.FC<{ navigation: any }> = ({ navigation }) => {
   const { currentUser } = useAuth();
-  const { stats } = useHistory();
+  const { stats, refreshHistory, isRefreshing } = useHistory();
   const [trendingNews, setTrendingNews] = useState<NewsItem[]>([]);
+  const [newsLoading, setNewsLoading] = useState(true);
+  const [newsError, setNewsError] = useState('');
+
+  const loadNews = useCallback(async () => {
+    setNewsLoading(true);
+    setNewsError('');
+    try {
+      const res = await api.get('/news');
+      if (res.success && Array.isArray(res.news)) {
+        setTrendingNews(res.news);
+      } else {
+        setNewsError('Could not load live news feed.');
+      }
+    } catch (err: any) {
+      setNewsError(err?.message || 'Unable to load live news.');
+    } finally {
+      setNewsLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
-    async function loadNews() {
-      try {
-        const res = await api.get('/news');
-        if (res.success && res.news) {
-          setTrendingNews(res.news);
-        }
-      } catch {
-        // fallback
-      }
-    }
-    loadNews();
-  }, []);
+    void loadNews();
+  }, [loadNews]);
+
+  const handleRefresh = useCallback(async () => {
+    await Promise.all([refreshHistory(), loadNews()]);
+  }, [refreshHistory, loadNews]);
+
+  const unverifiedOrOtherCount = Math.max(
+    0,
+    stats.totalScans - stats.realCount - stats.fakeCount
+  );
 
   return (
     <SafeAreaView style={styles.safeArea}>
-      <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
+      <ScrollView
+        contentContainerStyle={styles.scrollContent}
+        showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={isRefreshing}
+            onRefresh={handleRefresh}
+            tintColor="#06b6d4"
+            colors={['#06b6d4']}
+          />
+        }
+      >
         {/* Top Header */}
         <View style={styles.topHeader}>
           <View>
-            <Text style={styles.greetingSub}>VerifyAI Core v2.4</Text>
+            <Text style={styles.greetingSub}>VerifyAI Core • Cloud Firestore</Text>
             <Text style={styles.greetingMain}>
-              Hello, <Text style={styles.nameHighlight}>{currentUser?.name || 'Puneeth'}</Text>
+              Hello,{' '}
+              <Text style={styles.nameHighlight}>
+                {currentUser?.name || 'Investigator'}
+              </Text>
             </Text>
           </View>
 
@@ -51,26 +84,33 @@ export const HomeScreen: React.FC<{ navigation: any }> = ({ navigation }) => {
             onPress={() => navigation.navigate('ProfileTab')}
           >
             <Text style={styles.avatarText}>
-              {(currentUser?.name || 'P').charAt(0).toUpperCase()}
+              {(currentUser?.name || 'V').charAt(0).toUpperCase()}
             </Text>
           </TouchableOpacity>
         </View>
 
-        {/* Stats Row */}
-        <View style={styles.statsRow}>
+        {/* Stats Grid (4 reconciled counters matching web dashboard) */}
+        <View style={styles.statsGrid}>
           <View style={styles.statCard}>
             <Text style={styles.statLabel}>Total Scans</Text>
             <Text style={styles.statValue}>{stats.totalScans}</Text>
           </View>
 
           <View style={[styles.statCard, styles.statCardReal]}>
-            <Text style={[styles.statLabel, { color: '#34d399' }]}>Real</Text>
+            <Text style={[styles.statLabel, { color: '#34d399' }]}>Real Verified</Text>
             <Text style={[styles.statValue, { color: '#10b981' }]}>{stats.realCount}</Text>
           </View>
 
           <View style={[styles.statCard, styles.statCardFake]}>
-            <Text style={[styles.statLabel, { color: '#fb7185' }]}>Fake</Text>
+            <Text style={[styles.statLabel, { color: '#fb7185' }]}>Fakes Flagged</Text>
             <Text style={[styles.statValue, { color: '#f43f5e' }]}>{stats.fakeCount}</Text>
+          </View>
+
+          <View style={[styles.statCard, styles.statCardOther]}>
+            <Text style={[styles.statLabel, { color: '#fbbf24' }]}>Unverified / Other</Text>
+            <Text style={[styles.statValue, { color: '#f59e0b' }]}>
+              {unverifiedOrOtherCount}
+            </Text>
           </View>
         </View>
 
@@ -85,7 +125,9 @@ export const HomeScreen: React.FC<{ navigation: any }> = ({ navigation }) => {
             activeOpacity={0.8}
           >
             <View style={styles.workspaceTop}>
-              <View style={[styles.workspaceIconBox, { backgroundColor: 'rgba(6, 182, 212, 0.15)' }]}>
+              <View
+                style={[styles.workspaceIconBox, { backgroundColor: 'rgba(6, 182, 212, 0.15)' }]}
+              >
                 <Ionicons name="document-text" size={24} color="#06b6d4" />
               </View>
               <Ionicons name="arrow-forward" size={18} color="#64748b" />
@@ -93,11 +135,11 @@ export const HomeScreen: React.FC<{ navigation: any }> = ({ navigation }) => {
 
             <Text style={styles.workspaceTitle}>Text & News Verification</Text>
             <Text style={styles.workspaceDesc}>
-              Paste viral messages, headlines, or quotes to check veracity against verified registries.
+              Paste viral messages, headlines, or claims to check live web evidence and context.
             </Text>
 
             <View style={styles.workspaceFooter}>
-              <Text style={styles.workspaceBadge}>Supports Paste & Text</Text>
+              <Text style={styles.workspaceBadge}>Live Multilingual Fact-Check</Text>
             </View>
           </TouchableOpacity>
 
@@ -108,50 +150,83 @@ export const HomeScreen: React.FC<{ navigation: any }> = ({ navigation }) => {
             activeOpacity={0.8}
           >
             <View style={styles.workspaceTop}>
-              <View style={[styles.workspaceIconBox, { backgroundColor: 'rgba(99, 102, 241, 0.15)' }]}>
+              <View
+                style={[styles.workspaceIconBox, { backgroundColor: 'rgba(99, 102, 241, 0.15)' }]}
+              >
                 <Ionicons name="image" size={24} color="#818cf8" />
               </View>
               <Ionicons name="arrow-forward" size={18} color="#64748b" />
             </View>
 
-            <Text style={styles.workspaceTitle}>Image & Deepfake Forensics</Text>
+            <Text style={styles.workspaceTitle}>Image &amp; Deepfake Forensics</Text>
             <Text style={styles.workspaceDesc}>
-              Upload photos from camera or gallery to detect AI diffusion and Error Level Analysis (ELA) anomalies.
+              Upload or capture photos for OCR claim extraction, temporal context checks, and provenance inspection.
             </Text>
 
             <View style={styles.workspaceFooter}>
-              <Text style={[styles.workspaceBadge, { color: '#818cf8' }]}>Camera & Photo Gallery</Text>
+              <Text style={[styles.workspaceBadge, { color: '#818cf8' }]}>
+                Camera & Photo Gallery
+              </Text>
             </View>
           </TouchableOpacity>
         </View>
 
         {/* Trending News Section */}
-        <Text style={styles.sectionTitle}>Trending News Fact-Checks</Text>
-
-        <View style={styles.newsList}>
-          {trendingNews.map((news) => (
-            <View key={news.id} style={styles.newsCard}>
-              <View style={styles.newsHeader}>
-                <Text style={styles.newsCategory}>{news.category.toUpperCase()}</Text>
-                <ScoreBadge score={news.score} verdict={news.verifiedVerdict} size="sm" />
-              </View>
-
-              <Text style={styles.newsTitle}>{news.title}</Text>
-              <Text style={styles.newsSummary}>{news.summary}</Text>
-
-              <View style={styles.newsFooter}>
-                <Text style={styles.newsSource}>{news.source} • {news.timeAgo}</Text>
-                <TouchableOpacity
-                  style={styles.verifyClaimBtn}
-                  onPress={() => navigation.navigate('TextScan', { prefilledText: news.claimText })}
-                >
-                  <Text style={styles.verifyClaimText}>Verify Claim</Text>
-                  <Ionicons name="arrow-forward" size={12} color="#06b6d4" />
-                </TouchableOpacity>
-              </View>
-            </View>
-          ))}
+        <View style={styles.sectionHeaderRow}>
+          <Text style={styles.sectionTitle}>Live Trending News</Text>
+          <TouchableOpacity onPress={() => void loadNews()} disabled={newsLoading}>
+            <Ionicons name="refresh" size={16} color="#06b6d4" />
+          </TouchableOpacity>
         </View>
+
+        {newsLoading && trendingNews.length === 0 ? (
+          <View style={styles.newsStateCard}>
+            <ActivityIndicator color="#06b6d4" size="small" />
+            <Text style={styles.newsStateText}>Fetching live news headlines...</Text>
+          </View>
+        ) : newsError && trendingNews.length === 0 ? (
+          <View style={styles.newsStateCard}>
+            <Text style={styles.newsErrorText}>{newsError}</Text>
+            <TouchableOpacity style={styles.retryBtn} onPress={() => void loadNews()}>
+              <Text style={styles.retryText}>Retry</Text>
+            </TouchableOpacity>
+          </View>
+        ) : (
+          <View style={styles.newsList}>
+            {trendingNews.map((news) => (
+              <View key={news.id} style={styles.newsCard}>
+                <View style={styles.newsHeader}>
+                  <Text style={styles.newsCategory}>{news.category.toUpperCase()}</Text>
+                  {news.verifiedVerdict ? (
+                    <ScoreBadge score={news.score} verdict={news.verifiedVerdict} size="sm" />
+                  ) : (
+                    <View style={styles.rssPill}>
+                      <Text style={styles.rssPillText}>LIVE RSS</Text>
+                    </View>
+                  )}
+                </View>
+
+                <Text style={styles.newsTitle}>{news.title}</Text>
+                <Text style={styles.newsSummary}>{news.summary}</Text>
+
+                <View style={styles.newsFooter}>
+                  <Text style={styles.newsSource}>
+                    {news.source} • {news.timeAgo}
+                  </Text>
+                  <TouchableOpacity
+                    style={styles.verifyClaimBtn}
+                    onPress={() =>
+                      navigation.navigate('TextScan', { prefilledText: news.claimText || news.title })
+                    }
+                  >
+                    <Text style={styles.verifyClaimText}>Verify Claim</Text>
+                    <Ionicons name="arrow-forward" size={12} color="#06b6d4" />
+                  </TouchableOpacity>
+                </View>
+              </View>
+            ))}
+          </View>
+        )}
       </ScrollView>
     </SafeAreaView>
   );
@@ -203,13 +278,14 @@ const styles = StyleSheet.create({
     fontWeight: '900',
     color: '#FFFFFF',
   },
-  statsRow: {
+  statsGrid: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     gap: 10,
     marginBottom: 24,
   },
   statCard: {
-    flex: 1,
+    width: '48.5%',
     backgroundColor: '#0F1626',
     borderRadius: 18,
     padding: 12,
@@ -224,8 +300,12 @@ const styles = StyleSheet.create({
     borderColor: 'rgba(244, 63, 94, 0.3)',
     backgroundColor: 'rgba(244, 63, 94, 0.08)',
   },
+  statCardOther: {
+    borderColor: 'rgba(245, 158, 11, 0.3)',
+    backgroundColor: 'rgba(245, 158, 11, 0.08)',
+  },
   statLabel: {
-    fontSize: 10,
+    fontSize: 11,
     fontWeight: '700',
     color: '#94a3b8',
     marginBottom: 4,
@@ -234,6 +314,13 @@ const styles = StyleSheet.create({
     fontSize: 22,
     fontWeight: '900',
     color: '#FFFFFF',
+  },
+  sectionHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 12,
+    marginTop: 4,
   },
   sectionTitle: {
     fontSize: 16,
@@ -288,6 +375,37 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: '#06b6d4',
   },
+  newsStateCard: {
+    backgroundColor: '#0F1626',
+    borderRadius: 20,
+    padding: 20,
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.08)',
+    alignItems: 'center',
+    gap: 10,
+  },
+  newsStateText: {
+    fontSize: 12,
+    color: '#94a3b8',
+  },
+  newsErrorText: {
+    fontSize: 12,
+    color: '#fb7185',
+    textAlign: 'center',
+  },
+  retryBtn: {
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderRadius: 10,
+    backgroundColor: 'rgba(6, 182, 212, 0.15)',
+    borderWidth: 1,
+    borderColor: 'rgba(6, 182, 212, 0.35)',
+  },
+  retryText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#38bdf8',
+  },
   newsList: {
     gap: 12,
   },
@@ -306,6 +424,19 @@ const styles = StyleSheet.create({
   },
   newsCategory: {
     fontSize: 10,
+    fontWeight: '800',
+    color: '#38bdf8',
+  },
+  rssPill: {
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 8,
+    backgroundColor: 'rgba(6, 182, 212, 0.12)',
+    borderWidth: 1,
+    borderColor: 'rgba(6, 182, 212, 0.25)',
+  },
+  rssPillText: {
+    fontSize: 9,
     fontWeight: '800',
     color: '#38bdf8',
   },
@@ -334,6 +465,8 @@ const styles = StyleSheet.create({
     fontSize: 10,
     color: '#64748b',
     fontWeight: '600',
+    flex: 1,
+    marginRight: 8,
   },
   verifyClaimBtn: {
     flexDirection: 'row',

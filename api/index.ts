@@ -5,6 +5,7 @@ import { authRouter } from '../server/routes/auth.js';
 import { verifyRouter } from '../server/routes/verify.js';
 import { historyRouter } from '../server/routes/history.js';
 import { newsRouter } from '../server/routes/news.js';
+import { firestoreDB } from '../server/firebaseConfig.js';
 
 const app = express();
 
@@ -54,10 +55,12 @@ app.use(['/api/news', '/news'], newsRouter);
 
 // Health check
 app.get(['/api/health', '/health'], (_req, res) => {
+  const dbHealth = firestoreDB.getDatabaseHealth();
   res.json({
     status: 'ok',
     environment: 'Vercel Serverless / Cloud Functions',
     database: 'Firebase / Firestore',
+    persistence: dbHealth,
     timestamp: new Date().toISOString()
   });
 });

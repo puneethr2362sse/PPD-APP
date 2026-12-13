@@ -1,74 +1,166 @@
 import React, { useState } from 'react';
-import { 
-  View, 
-  Text, 
-  TouchableOpacity, 
-  StyleSheet, 
-  ScrollView, 
-  Image, 
-  ActivityIndicator, 
-  Alert 
+import {
+  View,
+  Text,
+  TouchableOpacity,
+  StyleSheet,
+  ScrollView,
+  Image,
+  ActivityIndicator,
+  Alert,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
+import * as ImageManipulator from 'expo-image-manipulator';
 import { useAuth } from '../context/AuthContext';
 import { useHistory } from '../context/HistoryContext';
 import { api } from '../services/api';
 
+// Stay well under Vercel's 4.5 MB serverless request payload limit after JSON + Base64 encoding
+const MAX_VERCEL_SAFE_DATAURL_CHARS = 3_200_000;
+
 const SAMPLE_IMAGES = [
   {
-    name: 'deepfake_paris_floods.jpg',
-    label: 'Deepfake Sample',
+    name: 'paris_landmark_sample.jpg',
+    label: 'Landmark Photo Sample',
     type: 'FAKE' as const,
     url: 'https://images.unsplash.com/photo-1502602898657-3e91760cbb34?w=800&auto=format&fit=crop&q=80',
-    description: 'AI diffusion render with shadow discordance.',
+    description: 'Urban landmark photo for provenance & context inspection.',
   },
   {
-    name: 'authentic_telescope_photo.jpg',
-    label: 'Authentic Photo Sample',
+    name: 'space_nebula_sample.jpg',
+    label: 'Astronomy Photo Sample',
     type: 'REAL' as const,
     url: 'https://images.unsplash.com/photo-1614728894747-a83421e2b9c9?w=800&auto=format&fit=crop&q=80',
-    description: 'Genuine camera sensor exposure.',
-  }
+    description: 'Space imagery sample for metadata and claim verification.',
+  },
 ];
+
+async function compressAndEncodeImage(
+  uri: string,
+  width?: number,
+  height?: number
+): Promise<{ dataUrl: string; width: number; height: number }> {
+  const resizeAction =
+    width && height
+      ? width >= height && width > 1400
+        ? [{ resize: { width: 1400 } }]
+        : height > width && height > 1400
+          ? [{ resize: { height: 1400 } }]
+          : []
+      : [{ resize: { width: 1280 } }];
+
+  const firstPass = await ImageManipulator.manipulateAsync(uri, resizeAction, {
+    compress: 0.78,
+    format: ImageManipulator.SaveFormat.JPEG,
+    base64: true,
+  });
+
+  if (!firstPass.base64) {
+    throw new Error('Could not encode selected image as Base64.');
+  }
+
+  let dataUrl = `data:image/jpeg;base64,${firstPass.base64}`;
+  let finalWidth = firstPass.width;
+  let finalHeight = firstPass.height;
+
+  if (dataUrl.length > MAX_VERCEL_SAFE_DATAURL_CHARS) {
+    const secondPass = await ImageManipulator.manipulateAsync(
+      firstPass.uri,
+      [{ resize: { width: 1024 } }],
+      {
+        compress: 0.6,
+        format: ImageManipulator.SaveFormat.JPEG,
+        base64: true,
+      }
+    );
+    if (!secondPass.base64) {
+      throw new Error('Could not compress selected image for upload.');
+    }
+    dataUrl = `data:image/jpeg;base64,${secondPass.base64}`;
+    finalWidth = secondPass.width;
+    finalHeight = secondPass.height;
+  }
+
+  if (dataUrl.length > 4_100_000) {
+    throw new Error(
+      'Image payload exceeds Vercel 4.5MB limit even after compression. Please select a smaller image.'
+    );
+  }
+
+  return { dataUrl, width: finalWidth, height: finalHeight };
+}
 
 export const ImageScanScreen: React.FC<{ navigation: any }> = ({ navigation }) => {
   const [selectedImage, setSelectedImage] = useState<{
     uri: string;
     dataUrl?: string;
+    width?: number;
+    height?: number;
     name: string;
-    isSampleFake?: boolean;
-    isSampleReal?: boolean;
   } | null>(null);
+  const [preparing, setPreparing] = useState(false);
   const [scanning, setScanning] = useState(false);
 
   const { currentUser } = useAuth();
   const { addScan } = useHistory();
 
+  const processPickedAsset = async (
+    asset: ImagePicker.ImagePickerAsset,
+    fallbackName: string
+  ) => {
+    setPreparing(true);
+    try {
+      const prepared = await compressAndEncodeImage(
+        asset.uri,
+        asset.width || undefined,
+        asset.height || undefined
+      );
+      setSelectedImage({
+        uri: asset.uri,
+        dataUrl: prepared.dataUrl,
+        width: prepared.width,
+        height: prepared.height,
+        name: asset.fileName || fallbackName,
+      });
+    } catch (err: any) {
+      if (asset.base64 && asset.base64.length <= MAX_VERCEL_SAFE_DATAURL_CHARS) {
+        const mime = asset.mimeType || 'image/jpeg';
+        setSelectedImage({
+          uri: asset.uri,
+          dataUrl: `data:${mime};base64,${asset.base64}`,
+          width: asset.width || undefined,
+          height: asset.height || undefined,
+          name: asset.fileName || fallbackName,
+        });
+      } else {
+        Alert.alert(
+          'Image Preparation Error',
+          err?.message || 'Unable to process selected image.'
+        );
+      }
+    } finally {
+      setPreparing(false);
+    }
+  };
+
   const pickImageFromGallery = async () => {
     const { status } = await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (status !== 'granted') {
-      Alert.alert('Permission Denied', 'Camera roll permissions are required to select photos.');
+      Alert.alert('Permission Denied', 'Photo library permissions are required to select images.');
       return;
     }
 
     const result = await ImagePicker.launchImageLibraryAsync({
       mediaTypes: ['images'],
       allowsEditing: false,
-      quality: 0.8,
+      quality: 0.85,
       base64: true,
     });
 
     if (!result.canceled && result.assets[0]) {
-      const asset = result.assets[0];
-      const mime = asset.mimeType || 'image/jpeg';
-      const dataUrl = `data:${mime};base64,${asset.base64}`;
-      setSelectedImage({
-        uri: asset.uri,
-        dataUrl,
-        name: asset.fileName || 'photo_upload.jpg',
-      });
+      await processPickedAsset(result.assets[0], 'photo_upload.jpg');
     }
   };
 
@@ -81,28 +173,19 @@ export const ImageScanScreen: React.FC<{ navigation: any }> = ({ navigation }) =
 
     const result = await ImagePicker.launchCameraAsync({
       allowsEditing: false,
-      quality: 0.8,
+      quality: 0.85,
       base64: true,
     });
 
     if (!result.canceled && result.assets[0]) {
-      const asset = result.assets[0];
-      const mime = asset.mimeType || 'image/jpeg';
-      const dataUrl = `data:${mime};base64,${asset.base64}`;
-      setSelectedImage({
-        uri: asset.uri,
-        dataUrl,
-        name: 'camera_capture.jpg',
-      });
+      await processPickedAsset(result.assets[0], 'camera_capture.jpg');
     }
   };
 
-  const handleSelectSample = (sample: typeof SAMPLE_IMAGES[0]) => {
+  const handleSelectSample = (sample: (typeof SAMPLE_IMAGES)[0]) => {
     setSelectedImage({
       uri: sample.url,
       name: sample.name,
-      isSampleFake: sample.type === 'FAKE',
-      isSampleReal: sample.type === 'REAL',
     });
   };
 
@@ -113,37 +196,33 @@ export const ImageScanScreen: React.FC<{ navigation: any }> = ({ navigation }) =
     }
 
     setScanning(true);
-
     try {
       let finalDataUrl = selectedImage.dataUrl;
+      let finalWidth = selectedImage.width;
+      let finalHeight = selectedImage.height;
+
       if (!finalDataUrl) {
-        // Fetch sample image and convert to data URL
-        const resp = await fetch(selectedImage.uri);
-        const blob = await resp.blob();
-        finalDataUrl = await new Promise<string>((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onloadend = () => {
-            if (typeof reader.result === 'string') {
-              resolve(reader.result);
-            } else {
-              reject(new Error('Failed to convert sample image to data URL'));
-            }
-          };
-          reader.onerror = reject;
-          reader.readAsDataURL(blob);
-        });
+        const prepared = await compressAndEncodeImage(selectedImage.uri);
+        finalDataUrl = prepared.dataUrl;
+        finalWidth = prepared.width;
+        finalHeight = prepared.height;
       }
 
-      const res = await api.post('/verify/image', {
+      if (!finalDataUrl || !finalDataUrl.startsWith('data:image/')) {
+        throw new Error('Invalid image encoding. Please re-select the image.');
+      }
+
+      const payload: Record<string, any> = {
         name: selectedImage.name,
         dataUrl: finalDataUrl,
-        isSampleFake: selectedImage.isSampleFake,
-        isSampleReal: selectedImage.isSampleReal,
-        email: currentUser?.email || 'demo@example.com',
-      });
+        ...(finalWidth ? { width: finalWidth } : {}),
+        ...(finalHeight ? { height: finalHeight } : {}),
+      };
+      if (currentUser?.email) {
+        payload.email = currentUser.email;
+      }
 
-      setScanning(false);
-
+      const res = await api.post('/verify/image', payload);
       if (res.success && res.result) {
         addScan(res.result);
         navigation.navigate('Result', { result: res.result });
@@ -151,26 +230,44 @@ export const ImageScanScreen: React.FC<{ navigation: any }> = ({ navigation }) =
         Alert.alert('Scan Failed', res.error || 'Could not verify image.');
       }
     } catch (err: any) {
+      Alert.alert(
+        'Image Verification Error',
+        err?.message || 'Could not reach image verification server.'
+      );
+    } finally {
       setScanning(false);
-      Alert.alert('Error', err.message || 'Could not reach image verification server.');
     }
   };
+
+  const canGoBack = Boolean(navigation?.canGoBack?.());
 
   return (
     <SafeAreaView style={styles.safeArea}>
       <ScrollView contentContainerStyle={styles.scrollContent}>
         {/* Header */}
         <View style={styles.header}>
-          <TouchableOpacity style={styles.backBtn} onPress={() => navigation.goBack()}>
-            <Ionicons name="arrow-back" size={22} color="#FFFFFF" />
-          </TouchableOpacity>
-          <Text style={styles.headerTitle}>Image Forensics</Text>
-          <View style={{ width: 22 }} />
+          {canGoBack ? (
+            <TouchableOpacity style={styles.backBtn} onPress={() => navigation.goBack()}>
+              <Ionicons name="arrow-back" size={22} color="#FFFFFF" />
+            </TouchableOpacity>
+          ) : (
+            <View style={{ width: 34 }} />
+          )}
+          <Text style={styles.headerTitle}>Image &amp; Deepfake Forensics</Text>
+          <View style={{ width: 34 }} />
         </View>
 
         {/* Upload / Preview Card */}
         <View style={styles.card}>
-          {!selectedImage ? (
+          {preparing ? (
+            <View style={styles.pickerBox}>
+              <ActivityIndicator size="large" color="#818cf8" />
+              <Text style={[styles.pickerTitle, { marginTop: 12 }]}>Optimizing Image...</Text>
+              <Text style={styles.pickerSub}>
+                Resizing and encoding safely for mobile upload.
+              </Text>
+            </View>
+          ) : !selectedImage ? (
             <View style={styles.pickerBox}>
               <View style={styles.pickerIconCircle}>
                 <Ionicons name="scan" size={32} color="#818cf8" />
@@ -178,16 +275,16 @@ export const ImageScanScreen: React.FC<{ navigation: any }> = ({ navigation }) =
 
               <Text style={styles.pickerTitle}>Select Image to Investigate</Text>
               <Text style={styles.pickerSub}>
-                Upload or capture photos to run AI artifact & error level analysis.
+                Upload screenshots or photos for OCR claim extraction, temporal context analysis, and provenance checks.
               </Text>
 
               <View style={styles.pickerActions}>
-                <TouchableOpacity style={styles.galleryBtn} onPress={pickImageFromGallery}>
+                <TouchableOpacity style={styles.galleryBtn} onPress={() => void pickImageFromGallery()}>
                   <Ionicons name="images" size={18} color="#FFFFFF" />
                   <Text style={styles.galleryText}>Photo Library</Text>
                 </TouchableOpacity>
 
-                <TouchableOpacity style={styles.cameraBtn} onPress={takePhotoWithCamera}>
+                <TouchableOpacity style={styles.cameraBtn} onPress={() => void takePhotoWithCamera()}>
                   <Ionicons name="camera" size={18} color="#090D16" />
                   <Text style={styles.cameraText}>Take Photo</Text>
                 </TouchableOpacity>
@@ -196,7 +293,11 @@ export const ImageScanScreen: React.FC<{ navigation: any }> = ({ navigation }) =
           ) : (
             <View style={styles.previewBox}>
               <View style={styles.imageWrapper}>
-                <Image source={{ uri: selectedImage.uri }} style={styles.previewImage} resizeMode="contain" />
+                <Image
+                  source={{ uri: selectedImage.uri }}
+                  style={styles.previewImage}
+                  resizeMode="contain"
+                />
                 <TouchableOpacity style={styles.removeBtn} onPress={() => setSelectedImage(null)}>
                   <Ionicons name="close-circle" size={24} color="#f43f5e" />
                 </TouchableOpacity>
@@ -204,24 +305,33 @@ export const ImageScanScreen: React.FC<{ navigation: any }> = ({ navigation }) =
 
               <View style={styles.previewMeta}>
                 <Ionicons name="image-outline" size={14} color="#818cf8" />
-                <Text style={styles.metaText} numberOfLines={1}>{selectedImage.name}</Text>
+                <Text style={styles.metaText} numberOfLines={1}>
+                  {selectedImage.name}
+                  {selectedImage.width && selectedImage.height
+                    ? ` (${selectedImage.width}x${selectedImage.height})`
+                    : ''}
+                </Text>
               </View>
 
               <View style={styles.previewActions}>
-                <TouchableOpacity style={styles.changeBtn} onPress={pickImageFromGallery}>
+                <TouchableOpacity
+                  style={styles.changeBtn}
+                  onPress={() => void pickImageFromGallery()}
+                  disabled={scanning}
+                >
                   <Text style={styles.changeText}>Change Photo</Text>
                 </TouchableOpacity>
 
                 <TouchableOpacity
                   style={[styles.scanBtn, scanning && styles.btnDisabled]}
-                  onPress={handleScan}
+                  onPress={() => void handleScan()}
                   disabled={scanning}
                 >
                   {scanning ? (
-                    <ActivityIndicator color="#FFFFFF" size="small" />
+                    <ActivityIndicator color="#090D16" size="small" />
                   ) : (
                     <>
-                      <Ionicons name="search" size={16} color="#FFFFFF" />
+                      <Ionicons name="search" size={16} color="#090D16" />
                       <Text style={styles.scanBtnText}>Verify Image</Text>
                     </>
                   )}
@@ -231,8 +341,8 @@ export const ImageScanScreen: React.FC<{ navigation: any }> = ({ navigation }) =
           )}
         </View>
 
-        {/* Demo Test Images */}
-        <Text style={styles.sampleHeader}>Demo Test Samples (Tap to load):</Text>
+        {/* Sample Images */}
+        <Text style={styles.sampleHeader}>Sample Images (Tap to load):</Text>
 
         <View style={styles.samplesList}>
           {SAMPLE_IMAGES.map((sample, idx) => (
@@ -255,7 +365,9 @@ export const ImageScanScreen: React.FC<{ navigation: any }> = ({ navigation }) =
                   </Text>
                   <Text style={styles.loadText}>Load ↗</Text>
                 </View>
-                <Text style={styles.sampleDesc} numberOfLines={1}>{sample.description}</Text>
+                <Text style={styles.sampleDesc} numberOfLines={1}>
+                  {sample.description}
+                </Text>
               </View>
             </TouchableOpacity>
           ))}
